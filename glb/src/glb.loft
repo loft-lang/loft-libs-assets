@@ -105,29 +105,23 @@ fn glb_json(m: Mesh, pos_min: Vec3, pos_max: Vec3) -> text {
   off_uv     = pos_bytes + norm_bytes;
   off_idx    = pos_bytes + norm_bytes + uv_bytes;
 
-  mn = m.name;
-  minx = pos_min.x; miny = pos_min.y; minz = pos_min.z;
-  maxx = pos_max.x; maxy = pos_max.y; maxz = pos_max.z;
-
   // Use {{ and }} for literal { } in loft format strings.
-  // Use result += "..." to avoid the ++ return-concat + Vec3-param type bug.
-  result = "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"loft\"}},";
-  result += "\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}],";
-  result += "\"meshes\":[{{\"name\":\"{mn}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":3}}]}}],";
-  result += "\"accessors\":[";
-  result += "{{\"bufferView\":0,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC3\",\"min\":[{minx:.6},{miny:.6},{minz:.6}],\"max\":[{maxx:.6},{maxy:.6},{maxz:.6}]}},";
-  result += "{{\"bufferView\":1,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC3\"}},";
-  result += "{{\"bufferView\":2,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC2\"}},";
-  result += "{{\"bufferView\":3,\"componentType\":5125,\"count\":{ni},\"type\":\"SCALAR\"}}";
-  result += "],";
-  result += "\"bufferViews\":[";
-  result += "{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{pos_bytes},\"target\":34962}},";
-  result += "{{\"buffer\":0,\"byteOffset\":{off_norm},\"byteLength\":{norm_bytes},\"target\":34962}},";
-  result += "{{\"buffer\":0,\"byteOffset\":{off_uv},\"byteLength\":{uv_bytes},\"target\":34962}},";
-  result += "{{\"buffer\":0,\"byteOffset\":{off_idx},\"byteLength\":{idx_bytes},\"target\":34963}}";
-  result += "],";
-  result += "\"buffers\":[{{\"byteLength\":{bin_bytes}}}]}}";
-  result
+  "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"loft\"}}," +
+  "\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}]," +
+  "\"meshes\":[{{\"name\":\"{m.name}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":3}}]}}]," +
+  "\"accessors\":[" +
+  "{{\"bufferView\":0,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC3\",\"min\":[{pos_min.x:.6},{pos_min.y:.6},{pos_min.z:.6}],\"max\":[{pos_max.x:.6},{pos_max.y:.6},{pos_max.z:.6}]}}," +
+  "{{\"bufferView\":1,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC3\"}}," +
+  "{{\"bufferView\":2,\"componentType\":5126,\"count\":{nv},\"type\":\"VEC2\"}}," +
+  "{{\"bufferView\":3,\"componentType\":5125,\"count\":{ni},\"type\":\"SCALAR\"}}" +
+  "]," +
+  "\"bufferViews\":[" +
+  "{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{pos_bytes},\"target\":34962}}," +
+  "{{\"buffer\":0,\"byteOffset\":{off_norm},\"byteLength\":{norm_bytes},\"target\":34962}}," +
+  "{{\"buffer\":0,\"byteOffset\":{off_uv},\"byteLength\":{uv_bytes},\"target\":34962}}," +
+  "{{\"buffer\":0,\"byteOffset\":{off_idx},\"byteLength\":{idx_bytes},\"target\":34963}}" +
+  "]," +
+  "\"buffers\":[{{\"byteLength\":{bin_bytes}}}]}}"
 }
 
 // Export a Mesh as a GLB 2.0 file.
@@ -281,22 +275,13 @@ fn glb_light_node_json(lt: Light, li: integer) -> text {
 fn glb_scene_json(sc: Scene, bin_offset: vector<integer>) -> text {
   sn = sc.name;
 
-  // Build per-mesh material index: for each mesh, the material used by the
-  // first node that references it.  In glTF 2.0, material lives on the mesh
-  // primitive (not on the node).  Two-pass build so the indexed-assignment
-  // OOB lint stays quiet: first pre-fill a node→mesh lookup, then emit one
-  // entry per mesh by scanning the lookup.
-  mesh_mat: vector<integer> = [];
-  mm_i = 0;
-  for _ in sc.meshes {
-    found = 0;
-    for nd in sc.nodes {
-      if nd.mesh_idx == mm_i {
-        found = nd.material_idx;
-      }
+  // Build per-mesh material index: in glTF 2.0, material lives on the mesh
+  // primitive rather than on the node.
+  mesh_mat = [for _ in 0..len(sc.meshes) { 0 }];
+  for nd in sc.nodes {
+    if nd.mesh_idx >= 0 && nd.mesh_idx < len(mesh_mat) {
+      mesh_mat[nd.mesh_idx] = nd.material_idx;
     }
-    mesh_mat += [found];
-    mm_i = mm_i + 1;
   }
 
   n_lights = sc.lights.len();

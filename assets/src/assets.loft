@@ -195,10 +195,6 @@ fn is_url(base: text) -> boolean {
 /// replaced, which is what a packer re-running over changed art wants.
 pub fn blob_put(b: &hash<Blob[bl_key]>, key: text, kind: BlobKind,
                 bytes: const vector<u8>) {
-  // The old blob is removed first rather than replaced in one assignment: a loft before
-  // the fix of keyed replacement under a TEXT key kept both records (`len` 2 under one
-  // key).  A removal by key was always exact, so this is right on every loft.
-  b[key] = null;
   b[key] = Blob { bl_key: key, bl_kind: kind, bl_bytes: bytes };
 }
 
@@ -326,35 +322,35 @@ pub const PROXY_BANDS = 16;
 ///
 /// Off-page reads 0 — TRANSPARENT — rather than null, because the only caller is a
 /// containment scan and a texel that is not there cannot be part of a silhouette.
-fn texel_alpha(ta_px: const vector<u8>, ta_stride: integer, ta_x: integer,
-               ta_y: integer) -> integer {
-  ta_i = (ta_y * ta_stride + ta_x) * 4 + 3;
-  if ta_i < 0 || ta_i >= len(ta_px) { return 0 }
-  ta_px[ta_i]?
+fn texel_alpha(px: const vector<u8>, stride: integer, x: integer,
+               y: integer) -> integer {
+  i = (y * stride + x) * 4 + 3;
+  if i < 0 || i >= len(px) { return 0 }
+  px[i]?
 }
 
 /// The along-axis extent of a cell's opaque mask: `(lo, hi)`, or `(-1, -1)` when
 /// nothing in the cell is opaque.
 ///
 /// `swap` reads the mask transposed, which is how one routine serves both axes.
-fn opaque_extent(oe_px: const vector<u8>, oe_page: const PageInfo,
-                 oe_c: const Cell, oe_swap: boolean) -> (integer, integer) {
-  oe_lo = -1;
-  oe_hi = -1;
-  oe_vn = if oe_swap { oe_c.ce_w } else { oe_c.ce_h };
-  oe_un = if oe_swap { oe_c.ce_h } else { oe_c.ce_w };
-  for v in 0..oe_vn {
-    for u in 0..oe_un {
-      oe_ax = oe_c.ce_x + (if oe_swap { v } else { u });
-      oe_ay = oe_c.ce_y + (if oe_swap { u } else { v });
-      if texel_alpha(oe_px, oe_page.pi_w, oe_ax, oe_ay) > PROXY_ALPHA_ON {
-        if oe_lo < 0 { oe_lo = v; }
-        oe_hi = v;
+fn opaque_extent(px: const vector<u8>, page: const PageInfo,
+                 c: const Cell, swap: boolean) -> (integer, integer) {
+  lo = -1;
+  hi = -1;
+  vn = if swap { c.ce_w } else { c.ce_h };
+  un = if swap { c.ce_h } else { c.ce_w };
+  for v in 0..vn {
+    for u in 0..un {
+      ax = c.ce_x + (if swap { v } else { u });
+      ay = c.ce_y + (if swap { u } else { v });
+      if texel_alpha(px, page.pi_w, ax, ay) > PROXY_ALPHA_ON {
+        if lo < 0 { lo = v; }
+        hi = v;
         break;
       }
     }
   }
-  (oe_lo, oe_hi)
+  (lo, hi)
 }
 
 /// Band the opaque texels along ONE axis and take each band's tight box.
@@ -363,74 +359,74 @@ fn opaque_extent(oe_px: const vector<u8>, oe_page: const PageInfo,
 /// transposed and un-transposing the boxes, which is how one routine answers both
 /// without a second copy of the arithmetic. Boxes come back in CELL-LOCAL
 /// coordinates.
-fn band_boxes(bb_px: const vector<u8>, bb_page: const PageInfo, bb_c: const Cell,
-              bb_k: integer, bb_swap: boolean) -> vector<shapes::Rect> {
-  bb_out: vector<shapes::Rect> = [];
-  (bb_lo, bb_hi) = opaque_extent(bb_px, bb_page, bb_c, bb_swap);
-  if bb_lo < 0 { return bb_out }
-  bb_span = bb_hi - bb_lo + 1;
-  bb_un = if bb_swap { bb_c.ce_h } else { bb_c.ce_w };
+fn band_boxes(px: const vector<u8>, page: const PageInfo, c: const Cell,
+              k: integer, swap: boolean) -> vector<shapes::Rect> {
+  out: vector<shapes::Rect> = [];
+  (lo, hi) = opaque_extent(px, page, c, swap);
+  if lo < 0 { return out }
+  span = hi - lo + 1;
+  un = if swap { c.ce_h } else { c.ce_w };
 
   // One accumulator per band.  Parallel vectors rather than a keyed collection:
   // the index IS the key, and a hash here would allocate a record per band for a
   // number the loop already has.
-  bmin_u: vector<integer> = [];
-  bmax_u: vector<integer> = [];
-  bmin_v: vector<integer> = [];
-  bmax_v: vector<integer> = [];
-  for _ in 0..bb_k {
-    bmin_u += [-1]; bmax_u += [-1]; bmin_v += [-1]; bmax_v += [-1];
+  min_u: vector<integer> = [];
+  max_u: vector<integer> = [];
+  min_v: vector<integer> = [];
+  max_v: vector<integer> = [];
+  for _ in 0..k {
+    min_u += [-1]; max_u += [-1]; min_v += [-1]; max_v += [-1];
   }
-  for v in bb_lo..=bb_hi {
-    // `/` types nullable (a zero divisor answers null); `bb_span` is `bb_hi - bb_lo + 1`
-    // behind the `bb_lo < 0` return above, so it is at least 1 and `?? 0` is unreachable.
-    bb_band = ((v - bb_lo) * bb_k) / bb_span ?? 0;
-    if bb_band > bb_k - 1 { bb_band = bb_k - 1; }
-    for u in 0..bb_un {
-      bb_ax = bb_c.ce_x + (if bb_swap { v } else { u });
-      bb_ay = bb_c.ce_y + (if bb_swap { u } else { v });
-      if texel_alpha(bb_px, bb_page.pi_w, bb_ax, bb_ay) <= PROXY_ALPHA_ON { continue }
-      if bmin_u[bb_band]? < 0 || u < bmin_u[bb_band]? { bmin_u[bb_band] = u; }
-      if u > bmax_u[bb_band]? { bmax_u[bb_band] = u; }
-      if bmin_v[bb_band]? < 0 || v < bmin_v[bb_band]? { bmin_v[bb_band] = v; }
-      if v > bmax_v[bb_band]? { bmax_v[bb_band] = v; }
+  for v in lo..=hi {
+    // `/` types nullable (a zero divisor answers null); `span` is `hi - lo + 1`
+    // behind the `lo < 0` return above, so it is at least 1 and `?? 0` is unreachable.
+    band = ((v - lo) * k) / span ?? 0;
+    if band > k - 1 { band = k - 1; }
+    for u in 0..un {
+      ax = c.ce_x + (if swap { v } else { u });
+      ay = c.ce_y + (if swap { u } else { v });
+      if texel_alpha(px, page.pi_w, ax, ay) <= PROXY_ALPHA_ON { continue }
+      if min_u[band]? < 0 || u < min_u[band]? { min_u[band] = u; }
+      if u > max_u[band]? { max_u[band] = u; }
+      if min_v[band]? < 0 || v < min_v[band]? { min_v[band] = v; }
+      if v > max_v[band]? { max_v[band] = v; }
     }
   }
-  for b in 0..bb_k {
-    if bmin_u[b]? < 0 { continue }
-    bb_uu = bmin_u[b]? as float;
-    bb_vv = bmin_v[b]? as float;
-    bb_uw = (bmax_u[b]? - bmin_u[b]? + 1) as float;
-    bb_vh = (bmax_v[b]? - bmin_v[b]? + 1) as float;
-    if bb_swap {
-      bb_out += [shapes::Rect{rx: bb_vv, ry: bb_uu, rw: bb_vh, rh: bb_uw}];
+  for b in 0..k {
+    if min_u[b]? < 0 { continue }
+    uu = min_u[b]? as float;
+    vv = min_v[b]? as float;
+    uw = (max_u[b]? - min_u[b]? + 1) as float;
+    vh = (max_v[b]? - min_v[b]? + 1) as float;
+    if swap {
+      out += [shapes::Rect{rx: vv, ry: uu, rw: vh, rh: uw}];
     } else {
-      bb_out += [shapes::Rect{rx: bb_uu, ry: bb_vv, rw: bb_uw, rh: bb_vh}];
+      out += [shapes::Rect{rx: uu, ry: vv, rw: uw, rh: vh}];
     }
   }
-  bb_out
+  out
 }
 
 /// Total area of a box set — the numerator of the overshoot the packer gates on.
-fn boxes_area(ba: const vector<shapes::Rect>) -> float {
-  ba_t = 0.0;
-  for r in ba { ba_t += r.rw * r.rh; }
-  ba_t
+fn boxes_area(boxes: const vector<shapes::Rect>) -> float {
+  total = 0.0;
+  for r in boxes { total += r.rw * r.rh; }
+  total
 }
 
 /// How many texels of this cell are opaque — the thing a proxy stands for, and the
 /// denominator of `proxy_overshoot`.
 pub fn opaque_texels(ot_px: const vector<u8>, ot_page: const PageInfo,
                      ot_c: const Cell) -> integer {
-  ot_n = 0;
+  n = 0;
   for y in 0..ot_c.ce_h {
     for x in 0..ot_c.ce_w {
       if texel_alpha(ot_px, ot_page.pi_w, ot_c.ce_x + x, ot_c.ce_y + y) > PROXY_ALPHA_ON {
-        ot_n += 1;
+        n += 1;
       }
     }
   }
-  ot_n
+  n
 }
 
 /// Derive `c`'s collision proxy from the page's own alpha, in cell-local
@@ -476,12 +472,12 @@ pub fn proxy_overshoot(po_boxes: const vector<shapes::Rect>, po_solid: integer) 
 ///
 /// Alpha is carried STRAIGHT, not premultiplied: see `page_grid`.
 pub fn texels(words: const vector<integer>) -> vector<u8> {
-  tx_out: vector<u8> = [];
+  out: vector<u8> = [];
   for w in words {
-    tx_out += [((w >> 16) & 255) as u8, ((w >> 8) & 255) as u8,
-               (w & 255) as u8, ((w >> 24) & 255) as u8];
+    out += [((w >> 16) & 255) as u8, ((w >> 8) & 255) as u8,
+            (w & 255) as u8, ((w >> 24) & 255) as u8];
   }
-  tx_out
+  out
 }
 
 /// One sprite on its way into a page: the key it will be known by, its size, and
@@ -545,36 +541,36 @@ pub fn page_grid(p: Pack, blobs: &hash<Blob[bl_key]>, page: text, blob: text,
     if t.ti_w <= 0 || t.ti_h <= 0 { return false }
     if len(t.ti_px) != t.ti_w * t.ti_h * 4 { return false }
   }
-  pg_cols = if cols > 0 { cols } else { grid_cols(len(tiles)) };
-  pg_rows = ((len(tiles) + pg_cols - 1) / pg_cols)?;
-  pg_cw = 0;
-  pg_ch = 0;
+  n_cols = if cols > 0 { cols } else { grid_cols(len(tiles)) };
+  n_rows = ((len(tiles) + n_cols - 1) / n_cols)?;
+  cw = 0;
+  ch = 0;
   for t in tiles {
-    if t.ti_w > pg_cw { pg_cw = t.ti_w; }
-    if t.ti_h > pg_ch { pg_ch = t.ti_h; }
+    if t.ti_w > cw { cw = t.ti_w; }
+    if t.ti_h > ch { ch = t.ti_h; }
   }
-  pg_w = pg_cols * (pg_cw + pad) - pad;
-  pg_h = pg_rows * (pg_ch + pad) - pad;
-  pg_px = zero_bytes(pg_w * pg_h * 4);
-  pg_info = PageInfo { pi_name: page, pi_w: pg_w, pi_h: pg_h, pi_blob: blob };
+  w = n_cols * (cw + pad) - pad;
+  h = n_rows * (ch + pad) - pad;
+  px = zero_bytes(w * h * 4);
+  info = PageInfo { pi_name: page, pi_w: w, pi_h: h, pi_blob: blob };
 
   for i in 0..len(tiles) {
-    pg_t = tiles[i]?;
-    pg_x = ((i % pg_cols)?) * (pg_cw + pad);
-    pg_y = ((i / pg_cols)?) * (pg_ch + pad);
-    for y in 0..pg_t.ti_h {
-      pg_src = y * pg_t.ti_w * 4;
-      pg_dst = ((pg_y + y) * pg_w + pg_x) * 4;
-      for k in 0..(pg_t.ti_w * 4) { pg_px[pg_dst + k] = pg_t.ti_px[pg_src + k]?; }
+    t = tiles[i]?;
+    cx = ((i % n_cols)?) * (cw + pad);
+    cy = ((i / n_cols)?) * (ch + pad);
+    for y in 0..t.ti_h {
+      src = y * t.ti_w * 4;
+      dst = ((cy + y) * w + cx) * 4;
+      for k in 0..(t.ti_w * 4) { px[dst + k] = t.ti_px[src + k]?; }
     }
-    pg_c = Cell { ce_key: pg_t.ti_key, ce_page: page, ce_x: pg_x, ce_y: pg_y,
-                  ce_w: pg_t.ti_w, ce_h: pg_t.ti_h,
-                  ce_ox: pg_t.ti_ox, ce_oy: pg_t.ti_oy, ce_proxy: [] };
-    pg_c.ce_proxy = cell_proxy(pg_c, pg_info, pg_px);
-    p.cells += [pg_c];
+    cell = Cell { ce_key: t.ti_key, ce_page: page, ce_x: cx, ce_y: cy,
+                  ce_w: t.ti_w, ce_h: t.ti_h,
+                  ce_ox: t.ti_ox, ce_oy: t.ti_oy, ce_proxy: [] };
+    cell.ce_proxy = cell_proxy(cell, info, px);
+    p.cells += [cell];
   }
-  p.pages += [pg_info];
-  blob_put(blobs, blob, BlobKind.Bytes, pg_px);
+  p.pages += [info];
+  blob_put(blobs, blob, BlobKind.Bytes, px);
   true
 }
 
