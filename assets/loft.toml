@@ -1,11 +1,12 @@
 [package]
 name    = "assets"
-version = "0.5.2"
+version = "0.5.3"
 loft    = ">=2026.10.20261012"   # the first loft whose `index` is a B+tree (C147) is the
                                  # main build of 2026-10-12.  An older loft keeps resolving
                                  # to 0.4.2, whose pack layout is the one it writes; its
                                  # own floor, >=2026.10.20261006, named the first loft
                                  # with C138 (L-Align).
+repository  = "loft-libs-assets"
 description = "A game's content pack that IS a loft store — art, audio and the scenes that place them, range-read off a static file server.  No codec, no parse step, no server-side code."
 categories  = ["game", "asset-format"]
 

@@ -1,7 +1,11 @@
 [package]
 name    = "glb"
-version = "0.1.8"
+version = "0.1.9"
 loft    = ">=2026.10.0"
+repository  = "loft-libs-assets"
+description = "glTF 2.0 binary (.glb) writer — exports Mesh / Scene as a glb file readable by Blender, three.js, gltf-validator.  Standalone (pure-loft, no GPU)."
+categories  = ["graphics", "asset-format"]
+width32     = true
 
 api_compatible_with  = "0.1.0"   # oldest own release this is a drop-in for
 data_compatible_with = "0.1.0"   # oldest own release whose stored data this reads

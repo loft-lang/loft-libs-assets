@@ -1,7 +1,11 @@
 [package]
 name    = "mesh3d"
-version = "0.1.5"
+version = "0.1.6"
 loft    = ">=2026.10.0"
+repository  = "loft-libs-assets"
+description = "3D geometry primitives — Vec/Mat, Mesh, Scene, Camera, Light.  Standalone (pure-loft, no GPU)."
+categories  = ["graphics", "geometry"]
+width32     = true
 
 api_compatible_with  = "0.1.0"   # oldest own release this is a drop-in for
 data_compatible_with = "0.1.0"   # oldest own release whose stored data this reads
