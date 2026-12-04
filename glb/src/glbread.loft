@@ -1,0 +1,527 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// GLB (glTF 2.0 binary) file reader: the inverse of `save_scene_glb`, for any
+// glTF 2.0 binary file — one a modelling tool wrote, or a sample model.
+// Format reference: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
+//
+// What it reads into a `mesh3d::Scene`:
+//   - each triangle primitive becomes its own mesh (positions, normals and the
+//     first texture coordinates), and the same mesh drawn by two nodes is read once;
+//   - the node tree is flattened: each node drawing a mesh becomes a scene node
+//     with its WORLD transform, its parents' matrices multiplied in;
+//   - each material's base colour, metallic and roughness factors.
+// What it leaves out: points and lines (they have no surface), skins, morph
+// targets, animations, cameras, lights, textures and vertex colours.  The scene
+// stays in glTF's own axes (+y up); a file meant for +z up says so in its nodes.
+use mesh3d::*;
+
+// What `load_scene_glb` read: the scene, or why it could not.  `why` is "" when the
+// file was read; otherwise the scene is empty and `why` names the first fault.
+pub struct GlbScene {
+  pub scene: Scene,
+  pub why: text
+}
+
+// What `load_glb` read: every mesh of the file in one, or why it could not.
+pub struct GlbMesh {
+  pub mesh: Mesh,
+  pub why: text
+}
+
+// The reader's state: where the BIN chunk starts in the file, its length, and the
+// first fault met ("" while there is none).
+struct GlbIn {
+  base: integer,
+  blen: integer,
+  why: text
+}
+
+// An integer of the JSON, or `dflt` when the value is absent or not a number.
+fn glb_int(v: const JsonValue, dflt: integer) -> integer {
+  k = v.kind();
+  if k == "JInteger" || k == "JNumber" { v.as_long() as integer ?? dflt } else { dflt }
+}
+
+// A number of the JSON, or `dflt` when the value is absent or not a number.
+fn glb_num(v: const JsonValue, dflt: float) -> float {
+  k = v.kind();
+  if k == "JInteger" || k == "JNumber" { v.as_number() } else { dflt }
+}
+
+// The components of an accessor's `type`, 0 for a type this reader has no use for.
+fn glb_components(tp: text) -> integer {
+  if tp == "SCALAR" { 1 } else if tp == "VEC2" { 2 } else if tp == "VEC3" { 3 } else if tp == "VEC4" { 4 } else { 0 }
+}
+
+// The bytes of one component of a `componentType`, 0 for one this reader has no use for.
+fn glb_component_size(ct: integer) -> integer {
+  if ct == 5126 || ct == 5125 { 4 } else if ct == 5123 { 2 } else if ct == 5121 { 1 } else { 0 }
+}
+
+// Where an accessor's elements lie in the BIN chunk: its first byte, the bytes from one
+// element to the next, its count, and how each component is stored.
+struct GlbSpan {
+  start: integer,
+  stride: integer,
+  count: integer,
+  ctype: integer,
+  normalized: boolean
+}
+
+// Accessor `ai`'s span, checked to lie inside its buffer view and the BIN chunk.  A count
+// of 0 when it does not, or is not `want` components of a type this reader reads (then
+// `rd.why` says so), and when `rd.why` already holds a fault: the first one is kept.
+fn glb_span(rd: GlbIn, doc: const JsonValue, ai: integer, want: integer) -> GlbSpan {
+  none = GlbSpan { start: 0, stride: 0, count: 0, ctype: 0, normalized: false };
+  if rd.why != "" {
+    return none;
+  }
+  acc = doc.field("accessors").item(ai);
+  if acc.kind() != "JObject" {
+    rd.why = "accessor {ai} does not exist";
+    return none;
+  }
+  if acc.has_field("sparse") {
+    rd.why = "accessor {ai} is sparse, which this reader does not read";
+    return none;
+  }
+  nc = glb_components(acc.field("type").as_text() ?? "");
+  ct = glb_int(acc.field("componentType"), 0);
+  cs = glb_component_size(ct);
+  count = glb_int(acc.field("count"), -1);
+  if nc != want || cs == 0 || count < 0 {
+    rd.why = "accessor {ai} is not {want} components of a type this reader reads";
+    return none;
+  }
+  bi = glb_int(acc.field("bufferView"), -1);
+  bv = doc.field("bufferViews").item(bi);
+  if bv.kind() != "JObject" {
+    rd.why = "accessor {ai} has no buffer view";
+    return none;
+  }
+  if glb_int(bv.field("buffer"), 0) != 0 {
+    rd.why = "buffer view {bi} is in a buffer outside the file";
+    return none;
+  }
+  stride = glb_int(bv.field("byteStride"), nc * cs);
+  view_at = glb_int(bv.field("byteOffset"), 0);
+  view_len = glb_int(bv.field("byteLength"), 0);
+  start = view_at + glb_int(acc.field("byteOffset"), 0);
+  span = if count == 0 { 0 } else { (count - 1) * stride + nc * cs };
+  if stride < nc * cs || start % cs != 0 || stride % cs != 0 {
+    rd.why = "accessor {ai} is not aligned to its components";
+    return none;
+  }
+  if view_at < 0 || start + span > view_at + view_len || view_at + view_len > rd.blen {
+    rd.why = "accessor {ai} reaches past its buffer view or the file's binary chunk";
+    return none;
+  }
+  GlbSpan { start: start, stride: stride, count: count, ctype: ct,
+            normalized: acc.field("normalized").as_bool() ?? false }
+}
+
+// The unsigned 16-bit little-endian value at byte `at`.  Read from bytes because loft
+// reads a `vector<u16>` from a file signed, so a value from 32768 up comes back 0.
+fn glb_u16_at(octets: const vector<u8>, at: integer) -> integer {
+  (octets[at]? as integer) + 256 * (octets[at + 1]? as integer)
+}
+
+// Accessor `ai` as floats, `want` to an element: count × want of them, or none with
+// `rd.why` set.  Floats are read as stored; normalized bytes and shorts (texture
+// coordinates may be stored so) as their fraction of 255 or 65535.
+fn glb_floats(f: File, rd: GlbIn, doc: const JsonValue, ai: integer, want: integer) -> vector<float> {
+  result: vector<float> = [];
+  sp = glb_span(rd, doc, ai, want);
+  if rd.why != "" || sp.count == 0 {
+    return result;
+  }
+  bytes = (sp.count - 1) * sp.stride + want * glb_component_size(sp.ctype);
+  f.seek(rd.base + sp.start);
+  if sp.ctype == 5126 {
+    words = f#read(bytes) as vector<single>;
+    step = sp.stride / 4;
+    for i in 0..sp.count {
+      for c in 0..want {
+        result += [(words[i * step + c]?) as float];
+      }
+    }
+  } else if sp.normalized && (sp.ctype == 5123 || sp.ctype == 5121) {
+    octets = f#read(bytes) as vector<u8>;
+    for i in 0..sp.count {
+      for c in 0..want {
+        if sp.ctype == 5123 {
+          result += [(glb_u16_at(octets, i * sp.stride + 2 * c) as float) / 65535.0];
+        } else {
+          result += [((octets[i * sp.stride + c]?) as float) / 255.0];
+        }
+      }
+    }
+  } else {
+    rd.why = "accessor {ai} holds integers where floats belong";
+  }
+  result
+}
+
+// Accessor `ai` as vertex indices, or none with `rd.why` set.
+fn glb_indices(f: File, rd: GlbIn, doc: const JsonValue, ai: integer) -> vector<integer> {
+  result: vector<integer> = [];
+  sp = glb_span(rd, doc, ai, 1);
+  if rd.why != "" || sp.count == 0 {
+    return result;
+  }
+  cs = glb_component_size(sp.ctype);
+  f.seek(rd.base + sp.start);
+  bytes = (sp.count - 1) * sp.stride + cs;
+  if sp.ctype == 5121 || sp.ctype == 5123 {
+    octets = f#read(bytes) as vector<u8>;
+    for i in 0..sp.count {
+      if sp.ctype == 5121 {
+        result += [(octets[i * sp.stride]?) as integer];
+      } else {
+        result += [glb_u16_at(octets, i * sp.stride)];
+      }
+    }
+  } else if sp.ctype == 5125 {
+    // Read signed: an index past 2^31 - 1 reads negative, and the caller refuses it.
+    words = f#read(bytes) as vector<i32>;
+    for i in 0..sp.count { result += [(words[i * sp.stride / 4]?) as integer]; }
+  } else {
+    rd.why = "accessor {ai} holds {cs}-byte floats where indices belong";
+  }
+  result
+}
+
+// Element `i` of a vector of x y z triples.  The callers have checked the vector holds it.
+fn glb_vec3_at(fs: const vector<float>, i: integer) -> Vec3 {
+  vec3(fs[3 * i]!, fs[3 * i + 1]!, fs[3 * i + 2]!)
+}
+
+// Element `i` of a vector of u v pairs, or 0 0 when there are none.
+fn glb_uv_at(fs: const vector<float>, i: integer) -> Vec2 {
+  if fs.len() == 0 { vec2(0.0, 0.0) } else { vec2(fs[2 * i]!, fs[2 * i + 1]!) }
+}
+
+// The unit normal of triangle a b c, by the right-hand rule; zero for no area.
+fn glb_face_normal(a: const Vec3, b: const Vec3, c: const Vec3) -> Vec3 {
+  normalize3(cross(sub3(b, a), sub3(c, a)))
+}
+
+// Primitive `pr` as a mesh named `name`, or an empty mesh with `rd.why` set.  The
+// vertex order of a strip or a fan is turned into triangles of the same winding.  A
+// primitive without normals gets the flat normals glTF asks for: each triangle its
+// own three corners, facing its way.
+fn glb_primitive(f: File, rd: GlbIn, doc: const JsonValue, pr: const JsonValue, name: text) -> Mesh {
+  result = mesh(name);
+  attrs = pr.field("attributes");
+  if !attrs.has_field("POSITION") {
+    rd.why = "mesh {name} has a primitive without positions";
+    return result;
+  }
+  pos = glb_floats(f, rd, doc, glb_int(attrs.field("POSITION"), -1), 3);
+  nv = pos.len() / 3;
+  nrm: vector<float> = [];
+  if attrs.has_field("NORMAL") {
+    nrm = glb_floats(f, rd, doc, glb_int(attrs.field("NORMAL"), -1), 3);
+  }
+  uv: vector<float> = [];
+  if attrs.has_field("TEXCOORD_0") {
+    uv = glb_floats(f, rd, doc, glb_int(attrs.field("TEXCOORD_0"), -1), 2);
+  }
+  order: vector<integer> = [];
+  if pr.has_field("indices") {
+    order = glb_indices(f, rd, doc, glb_int(pr.field("indices"), -1));
+  } else {
+    order = [for i in 0..nv { i }];
+  }
+  if rd.why != "" {
+    return result;
+  }
+  if (nrm.len() > 0 && nrm.len() != nv * 3) || (uv.len() > 0 && uv.len() != nv * 2) {
+    rd.why = "mesh {name} has attributes of different counts";
+    return result;
+  }
+  for ix in order {
+    if ix < 0 || ix >= nv {
+      rd.why = "mesh {name} has an index past its {nv} vertices";
+      return result;
+    }
+  }
+  mode = glb_int(pr.field("mode"), 4);
+  tris: vector<integer> = [];
+  n = order.len();
+  if mode == 4 {
+    for t in 0..n / 3 { tris += [order[3 * t], order[3 * t + 1], order[3 * t + 2]]; }
+  } else if mode == 5 {
+    for t in 0..n - 2 {
+      if t % 2 == 0 {
+        tris += [order[t], order[t + 1], order[t + 2]];
+      } else {
+        tris += [order[t + 1], order[t], order[t + 2]];
+      }
+    }
+  } else if mode == 6 {
+    for t in 1..n - 1 { tris += [order[0], order[t], order[t + 1]]; }
+  }
+  if nrm.len() > 0 {
+    for v in 0..nv {
+      result.add_vertex(vertex(glb_vec3_at(pos, v), glb_vec3_at(nrm, v), glb_uv_at(uv, v)));
+    }
+    for t in 0..tris.len() / 3 {
+      result.add_triangle(tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]);
+    }
+  } else {
+    for t in 0..tris.len() / 3 {
+      corners = [for k in 0..3 { tris[3 * t + k] }];
+      facing = glb_face_normal(glb_vec3_at(pos, corners[0]!), glb_vec3_at(pos, corners[1]!),
+                               glb_vec3_at(pos, corners[2]!));
+      first = result.vertices.len();
+      for cv in corners {
+        result.add_vertex(vertex(glb_vec3_at(pos, cv), facing, glb_uv_at(uv, cv)));
+      }
+      result.add_triangle(first, first + 1, first + 2);
+    }
+  }
+  result
+}
+
+// A node's own transform: its `matrix` (16 numbers, which `glb_walk` checks), or its translation, rotation (a unit
+// quaternion x y z w) and scale as T · R · S.
+fn glb_node_matrix(nd: const JsonValue) -> Mat4 {
+  if nd.has_field("matrix") {
+    mm = nd.field("matrix");
+    return Mat4 { m: [for k in 0..16 { glb_num(mm.item(k), 0.0) }] };
+  }
+  t = nd.field("translation");
+  r = nd.field("rotation");
+  s = nd.field("scale");
+  tx = glb_num(t.item(0), 0.0);
+  ty = glb_num(t.item(1), 0.0);
+  tz = glb_num(t.item(2), 0.0);
+  qx = glb_num(r.item(0), 0.0);
+  qy = glb_num(r.item(1), 0.0);
+  qz = glb_num(r.item(2), 0.0);
+  qw = glb_num(r.item(3), 1.0);
+  sx = glb_num(s.item(0), 1.0);
+  sy = glb_num(s.item(1), 1.0);
+  sz = glb_num(s.item(2), 1.0);
+  Mat4 { m: [
+    (1.0 - 2.0 * (qy * qy + qz * qz)) * sx, 2.0 * (qx * qy + qz * qw) * sx, 2.0 * (qx * qz - qy * qw) * sx, 0.0,
+    2.0 * (qx * qy - qz * qw) * sy, (1.0 - 2.0 * (qx * qx + qz * qz)) * sy, 2.0 * (qy * qz + qx * qw) * sy, 0.0,
+    2.0 * (qx * qz + qy * qw) * sz, 2.0 * (qy * qz - qx * qw) * sz, (1.0 - 2.0 * (qx * qx + qy * qy)) * sz, 0.0,
+    tx, ty, tz, 1.0
+  ] }
+}
+
+// Where each file mesh's primitives landed among the scene's meshes, and the
+// material of each scene mesh.
+struct GlbMeshes {
+  first: vector<integer>,
+  end: vector<integer>,
+  mats: vector<integer>
+}
+
+// Node `ni` and the nodes under it, each drawing node added to `sc` with its world
+// transform: `parent`'s times its own.  `depth` counts the nodes above it, so a file
+// whose children loop back is refused instead of walked for ever.
+fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, ni: integer, parent: const Mat4, depth: integer) {
+  nodes = doc.field("nodes");
+  nd = nodes.item(ni);
+  if nd.kind() != "JObject" {
+    rd.why = "node {ni} does not exist";
+    return;
+  }
+  if depth > nodes.len() {
+    rd.why = "node {ni} is its own ancestor";
+    return;
+  }
+  if nd.has_field("matrix") && (nd.field("matrix").len() ?? 0) != 16 {
+    rd.why = "node {ni} has a matrix that is not 16 numbers";
+    return;
+  }
+  world = mat4_mul(parent, glb_node_matrix(nd));
+  mi = glb_int(nd.field("mesh"), -1);
+  if mi >= 0 {
+    if mi >= ms.first.len() {
+      rd.why = "node {ni} draws mesh {mi}, which does not exist";
+      return;
+    }
+    name = nd.field("name").as_text() ?? "node{ni}";
+    for k in ms.first[mi]..ms.end[mi] {
+      kname = if ms.end[mi] - ms.first[mi] > 1 { "{name}.{k - ms.first[mi]}" } else { name };
+      sc.add_node(node_at(kname, k, ms.mats[k], world));
+    }
+  }
+  kids = nd.field("children");
+  for c in 0..kids.len() ?? 0 {
+    glb_walk(rd, doc, sc, ms, glb_int(kids.item(c), -1), world, depth + 1);
+    if rd.why != "" {
+      return;
+    }
+  }
+}
+
+// The scene in the glb file at `path`: its meshes, materials and the nodes that draw
+// them, each at its world transform.  `why` says what stopped the read, "" when
+// nothing did; cameras, lights, skins and animations are not read (see the header).
+// Example: @GLB-010
+pub fn load_scene_glb(path: text) -> GlbScene {
+  sc = scene(path);
+  rd = GlbIn { base: 0, blen: 0, why: "" };
+  f = file(path);
+  if !f#exists {
+    return GlbScene { scene: sc, why: "{path} does not exist" };
+  }
+  size = f#size;
+  f#format = LittleEndian;
+  if size < 20 {
+    return GlbScene { scene: sc, why: "{path} is too short to be a glb file" };
+  }
+  // Each header word is read signed: every value a file this reader can hold has, and
+  // every constant it is compared with, fits in 31 bits, at either width.
+  magic = (f#read as i32) as integer;
+  version = (f#read as i32) as integer;
+  total = (f#read as i32) as integer;
+  if magic != 0x46546C67 || version != 2 || total < 20 || total > size {
+    return GlbScene { scene: sc, why: "{path} is not a glTF 2.0 binary file" };
+  }
+  jlen = (f#read as i32) as integer;
+  jtype = (f#read as i32) as integer;
+  if jtype != 0x4E4F534A || jlen < 0 || 20 + jlen > total {
+    return GlbScene { scene: sc, why: "{path} does not start with its JSON chunk" };
+  }
+  doc = json_parse(f#read(jlen) as text);
+  if doc.kind() != "JObject" {
+    return GlbScene { scene: sc, why: "{path} has a JSON chunk that does not parse: {json_errors()}" };
+  }
+  bat = 20 + jlen;
+  if bat + 8 <= total {
+    f.seek(bat);
+    blen = (f#read as i32) as integer;
+    btype = (f#read as i32) as integer;
+    if btype == 0x004E4942 && blen >= 0 && bat + 8 + blen <= total {
+      rd.base = bat + 8;
+      rd.blen = blen;
+    }
+  }
+  buffers = doc.field("buffers");
+  for b in 0..buffers.len() ?? 0 {
+    if buffers.item(b).has_field("uri") {
+      return GlbScene { scene: sc, why: "{path} keeps buffer {b} outside the file" };
+    }
+  }
+  sc.name = doc.field("scenes").item(glb_int(doc.field("scene"), 0)).field("name").as_text() ?? path;
+
+  mats = doc.field("materials");
+  for mi in 0..mats.len() ?? 0 {
+    mt = mats.item(mi);
+    pbr = mt.field("pbrMetallicRoughness");
+    bc = pbr.field("baseColorFactor");
+    sc.add_material(Material {
+      name: mt.field("name").as_text() ?? "material{mi}",
+      base_color_r: glb_num(bc.item(0), 1.0), base_color_g: glb_num(bc.item(1), 1.0),
+      base_color_b: glb_num(bc.item(2), 1.0), base_color_a: glb_num(bc.item(3), 1.0),
+      metallic: glb_num(pbr.field("metallicFactor"), 1.0),
+      roughness: glb_num(pbr.field("roughnessFactor"), 1.0)
+    });
+  }
+  // glTF's default material, for a primitive that names none: added once, when needed.
+  plain = -1;
+
+  ms = GlbMeshes { first: [], end: [], mats: [] };
+  meshes = doc.field("meshes");
+  for m in 0..meshes.len() ?? 0 {
+    me = meshes.item(m);
+    mname = me.field("name").as_text() ?? "mesh{m}";
+    prims = me.field("primitives");
+    ms.first += [sc.meshes.len()];
+    np = prims.len() ?? 0;
+    for p in 0..np {
+      pr = prims.item(p);
+      mode = glb_int(pr.field("mode"), 4);
+      if mode >= 4 && mode <= 6 {
+        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname });
+        if rd.why != "" {
+          return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
+        }
+        mat = glb_int(pr.field("material"), -1);
+        if mat < 0 || mat >= sc.materials.len() {
+          if plain < 0 {
+            plain = sc.add_material(Material { name: "default",
+              base_color_r: 1.0, base_color_g: 1.0, base_color_b: 1.0, base_color_a: 1.0,
+              metallic: 1.0, roughness: 1.0 });
+          }
+          mat = plain;
+        }
+        sc.add_mesh(pm);
+        ms.mats += [mat];
+      }
+    }
+    ms.end += [sc.meshes.len()];
+  }
+
+  roots: vector<integer> = [];
+  sn = doc.field("scenes").item(glb_int(doc.field("scene"), 0));
+  if sn.kind() == "JObject" {
+    rn = sn.field("nodes");
+    roots = [for k in 0..rn.len() ?? 0 { glb_int(rn.item(k), -1) }];
+  } else {
+    // No scene: every node no other node holds is a root.
+    nodes = doc.field("nodes");
+    held = [for _ in 0..nodes.len() ?? 0 { false }];
+    for k in 0..nodes.len() ?? 0 {
+      kids = nodes.item(k).field("children");
+      for c in 0..kids.len() ?? 0 {
+        ci = glb_int(kids.item(c), -1);
+        if ci >= 0 && ci < held.len() { held[ci] = true; }
+      }
+    }
+    roots = [for k in 0..held.len() if !held[k] { k }];
+  }
+  for r in roots {
+    glb_walk(rd, doc, sc, ms, r, mat4_identity(), 0);
+    if rd.why != "" {
+      return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
+    }
+  }
+  GlbScene { scene: sc, why: "" }
+}
+
+// The glb file at `path` as one mesh: every node's mesh moved to where the node
+// stands, its normals turned with it — what a game draws a model with when it needs
+// no parts of it apart.  A node that mirrors (a negative determinant) has its
+// triangles' corners swapped, so they still face out.  `why` as `load_scene_glb`'s.
+// Example: @GLB-011
+pub fn load_glb(path: text) -> GlbMesh {
+  rs = load_scene_glb(path);
+  result = mesh(rs.scene.name);
+  if rs.why != "" {
+    return GlbMesh { mesh: result, why: rs.why };
+  }
+  for nd in rs.scene.nodes {
+    tm = nd.transform.m;
+    c0 = vec3(tm[0], tm[1], tm[2]);
+    c1 = vec3(tm[4], tm[5], tm[6]);
+    c2 = vec3(tm[8], tm[9], tm[10]);
+    // The cofactor columns: the inverse transpose of the 3×3 times its determinant.
+    k0 = cross(c1, c2);
+    k1 = cross(c2, c0);
+    k2 = cross(c0, c1);
+    det = dot3(c0, k0);
+    flip = if det < 0.0 { -1.0 } else { 1.0 };
+    first = result.vertices.len();
+    sm = rs.scene.meshes[nd.mesh_idx];
+    for v in sm.vertices? {
+      n = v.normal;
+      turned = add3(add3(scale3(k0, n.x), scale3(k1, n.y)), scale3(k2, n.z));
+      result.add_vertex(vertex(mat4_transform(nd.transform, v.pos), normalize3(scale3(turned, flip)), v.uv));
+    }
+    for t in sm.triangles? {
+      if det < 0.0 {
+        result.add_triangle(first + t.a, first + t.c, first + t.b);
+      } else {
+        result.add_triangle(first + t.a, first + t.b, first + t.c);
+      }
+    }
+  }
+  GlbMesh { mesh: result, why: "" }
+}
