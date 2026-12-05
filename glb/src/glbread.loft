@@ -121,7 +121,8 @@ fn glb_span(rd: GlbIn, doc: const JsonValue, ai: integer, want: integer) -> GlbS
 }
 
 // The unsigned 16-bit little-endian value at byte `at`.  Read from bytes because loft
-// reads a `vector<u16>` from a file signed, so a value from 32768 up comes back 0.
+// reads a `vector<u16>` from a file signed, so a value from 32768 up comes back 0
+// (loft#2757); a plain `vector<u16>` read replaces this once that is fixed.
 fn glb_u16_at(octets: const vector<u8>, at: integer) -> integer {
   (octets[at]? as integer) + 256 * (octets[at + 1]? as integer)
 }
