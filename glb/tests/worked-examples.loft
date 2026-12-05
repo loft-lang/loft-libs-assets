@@ -221,10 +221,54 @@ fn test_saving_an_empty_mesh() {
   assert(!exportable(sn_m), "an empty mesh is not exportable");
 }
 
+// Reading a file.
+//
+// ⚠⚠ **A load answers WHY it failed, and "" when it did not.**  The reader is the
+// writer's mirror in one respect only: it cannot be silent, because a file it did not
+// write can be anything.  So `load_scene_glb` answers a `GlbScene` whose `why` names the
+// first fault — and whose scene is EMPTY then, not half-read.  Check `why` first; an
+// empty scene is not an error by itself (a file may hold only lines and points).
+// @GLB-010 — check `why` before the scene: a refused file leaves it empty
+fn test_reading_a_file() {
+  rf = glb::load_scene_glb("data/Box.glb");
+  assert(rf.why == "", "a sample model reads: {rf.why}");
+  // One scene node for each primitive a file node draws, at its WORLD transform: the
+  // file's parent nodes are multiplied in, so nothing is lost by flattening them.
+  assert(rf.scene.nodes.len() == 1 && rf.scene.meshes[0].triangles.len() == 12, "the cube, once");
+
+  rf_bad = glb::load_scene_glb("data/README.md");
+  assert(rf_bad.why != "", "a file that is not glb says so: {rf_bad.why}");
+  assert(rf_bad.scene.meshes.len() == 0 && rf_bad.scene.nodes.len() == 0, "and leaves the scene empty");
+}
+
+// One mesh to draw.
+//
+// ⚠⚠ **`load_glb` bakes every node into one mesh, in glTF's axes.**  glTF is +y up; a
+// file exported from a +z-up tool usually says so with a node turning it (Box.glb's
+// does), and the baked mesh has that turn in it.  A skinned figure arrives in the pose
+// it was modelled in (its bind pose): the skin is not read, so nothing moves.
+// @GLB-011 — the baked mesh is in glTF's axes, a figure in its bind pose
+fn test_one_mesh_to_draw() {
+  od = glb::load_glb("data/RiggedFigure.glb");
+  assert(od.why == "", "the figure reads: {od.why}");
+  od_top = 0.0;
+  for od_v in od.mesh.vertices { od_top = max(od_top, od_v.pos.y); }
+  // 1.45 m tall along +y: its file's Z_UP node turned the +z-up model upright for glTF.
+  assert(abs(od_top - 1.4499199390411377) < 0.000001, "standing along +y: {od_top}");
+  // A game that is +z up turns it back: (x, y, z) to (x, -z, y).  mesh3d's
+  // `mat4_rotate_x` turns +y towards -z for a positive angle, so that is the negative
+  // quarter turn.
+  od_up = mat4_rotate_x(-1.5707963267948966);
+  od_head = mat4_transform(od_up, vec3(0.0, od_top, 0.0));
+  assert(abs(od_head.z - od_top) < 0.000001, "and stands along +z after the turn: {od_head.z}");
+}
+
 fn main() {
   test_saving_a_mesh_and_checking_it();
   test_choosing_the_save_door();
   test_a_bad_index_reaches_the_file();
   test_saving_an_empty_mesh();
+  test_reading_a_file();
+  test_one_mesh_to_draw();
   println("glb worked examples passed");
 }

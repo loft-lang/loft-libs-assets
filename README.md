@@ -30,7 +30,7 @@ forced consumers to install a GPU stack to process a PNG.
 |---|---|
 | [`assets/`](assets/) | `assets` — a game content pack that IS a loft store (art, audio, fonts, scenes; range-readable) |
 | [`mesh3d/`](mesh3d/) | `mesh3d` — 3D geometry primitives (Vec/Mat, Mesh, Scene) |
-| [`glb/`](glb/) | `glb` — glTF 2.0 binary writer (depends on mesh3d) |
+| [`glb/`](glb/) | `glb` — glTF 2.0 binary reader and writer (depends on mesh3d) |
 
 Each package's version is the `version` in its `loft.toml`; the registry lists every
 published one (`loft api --registry`).  Every package has a guide at
@@ -42,7 +42,7 @@ published one (`loft api --registry`).  Every package has a guide at
 ```sh
 loft install assets        # a content pack read from disk or by HTTP range
 loft install mesh3d        # 3D geometry types (Vec, Mat, Mesh, Scene)
-loft install glb           # glTF 2.0 binary writer (pulls mesh3d transitively)
+loft install glb           # glTF 2.0 binary reader and writer (pulls mesh3d transitively)
 ```
 
 Consumers never see the chunk structure — they install per-package.

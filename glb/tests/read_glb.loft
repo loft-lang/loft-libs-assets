@@ -1,0 +1,534 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Tests for load_scene_glb / load_glb — reading glTF 2.0 binary files.
+// The sample files and their licences: data/README.md.  Every expected value is
+// read off the file's own JSON (its accessors' min and max, its materials, its
+// node matrices), not off this reader's output.
+use mesh3d::*;
+use glb::*;
+
+// The tolerance for a value a file stores as a 32-bit float or as JSON text with
+// six decimals, at either width.
+fn near(a: float, b: float) -> boolean {
+  abs(a - b) <= 0.000001
+}
+
+// The right-hand normal of triangle t's corners, not normalised.
+fn winding(m: const Mesh, t: const Triangle) -> Vec3 {
+  pa = m.vertices[t.a]!.pos;
+  cross(sub3(m.vertices[t.b]!.pos, pa), sub3(m.vertices[t.c]!.pos, pa))
+}
+
+// Every triangle of m turns, by the right-hand rule, the way its first corner's
+// normal faces: the indices were read in the order the file wrote them.
+fn faces_out(m: const Mesh) -> boolean {
+  for t in m.triangles {
+    if dot3(winding(m, t), m.vertices[t.a]!.normal) <= 0.0 { return false; }
+  }
+  true
+}
+
+// Box.glb: one node with a matrix (+y up turned to +z up) over a child drawing a
+// 1 m cube in "Red".
+fn test_box_scene() {
+  r = load_scene_glb("data/Box.glb");
+  assert(r.why == "", "Box.glb reads: {r.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 1 && sc.materials.len() == 1 && sc.nodes.len() == 1,
+         "one mesh, one material, one drawing node: {sc.meshes.len()} {sc.materials.len()} {sc.nodes.len()}");
+  m = sc.meshes[0];
+  assert(m.name == "Mesh", "the mesh keeps its name: {m.name}");
+  assert(m.vertices.len() == 24, "24 vertices (POSITION count): {m.vertices.len()}");
+  assert(m.triangles.len() == 12, "12 triangles (36 indices): {m.triangles.len()}");
+  for v in m.vertices {
+    assert(abs(v.pos.x) == 0.5 && abs(v.pos.y) == 0.5 && abs(v.pos.z) == 0.5,
+           "every corner is at ±0.5 (accessor min -0.5, max 0.5): {v.pos.x} {v.pos.y} {v.pos.z}");
+    axes = (if abs(v.normal.x) == 1.0 { 1 } else { 0 }) + (if abs(v.normal.y) == 1.0 { 1 } else { 0 })
+         + (if abs(v.normal.z) == 1.0 { 1 } else { 0 });
+    assert(axes == 1 && length3(v.normal) == 1.0, "each normal is one axis");
+  }
+  assert(faces_out(m), "every triangle faces its normal's way");
+  mt = sc.materials[0];
+  assert(mt.name == "Red", "material name: {mt.name}");
+  assert(near(mt.base_color_r, 0.8) && mt.base_color_g == 0.0 && mt.base_color_b == 0.0 && mt.base_color_a == 1.0,
+         "base colour 0.8 0 0 1");
+  assert(mt.metallic == 0.0, "metallicFactor 0");
+  assert(mt.roughness == 1.0, "no roughnessFactor: glTF's default 1");
+  nd = sc.nodes[0];
+  assert(nd.name == "node1" && nd.mesh_idx == 0 && nd.material_idx == 0, "the child node, unnamed: {nd.name}");
+  want = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+  for k in 0..16 {
+    assert(nd.transform.m[k] == want[k], "the child's world matrix is its parent's: [{k}] {nd.transform.m[k]}");
+  }
+}
+
+// Box.glb as one mesh: the parent's matrix moves (x, y, z) to (x, z, -y), and
+// turns each normal alike.
+fn test_box_baked() {
+  sr = load_scene_glb("data/Box.glb");
+  g = load_glb("data/Box.glb");
+  assert(g.why == "", "Box.glb reads as one mesh: {g.why}");
+  m = sr.scene.meshes[0];
+  assert(g.mesh.vertices.len() == 24 && g.mesh.triangles.len() == 12, "the same 24 and 12");
+  for i in 0..24 {
+    p = m.vertices[i].pos;
+    q = g.mesh.vertices[i].pos;
+    assert(q.x == p.x && q.y == p.z && q.z == -p.y, "corner {i} moved to (x, z, -y)");
+    n = m.vertices[i].normal;
+    o = g.mesh.vertices[i].normal;
+    assert(o.x == n.x && o.y == n.z && o.z == -n.y, "normal {i} turned to (x, z, -y)");
+  }
+  assert(faces_out(g.mesh), "a turn keeps the triangles facing out");
+}
+
+// BoxVertexColors.glb: a cube from 0 to 1 with no material, so the primitive gets
+// glTF's default material; the vertex colours are left out.
+fn test_box_without_material() {
+  r = load_scene_glb("data/BoxVertexColors.glb");
+  assert(r.why == "", "BoxVertexColors.glb reads: {r.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 1 && sc.nodes.len() == 1, "one mesh, one node");
+  m = sc.meshes[0];
+  assert(m.vertices.len() == 24 && m.triangles.len() == 12, "24 vertices, 12 triangles");
+  centre = vec3(0.5, 0.5, 0.5);
+  for v in m.vertices {
+    for c in [v.pos.x, v.pos.y, v.pos.z] {
+      assert(c == 0.0 || c == 1.0, "each corner on the unit cube (min 0, max 1): {c}");
+    }
+    assert(dot3(v.normal, sub3(v.pos, centre)) > 0.0, "each normal faces away from the centre");
+  }
+  assert(faces_out(m), "every triangle faces its normal's way");
+  assert(sc.materials.len() == 1, "the default material, added once");
+  mt = sc.materials[sc.nodes[0].material_idx];
+  assert(mt.name == "default" && mt.base_color_r == 1.0 && mt.base_color_g == 1.0 && mt.base_color_b == 1.0
+         && mt.metallic == 1.0 && mt.roughness == 1.0, "glTF's default material: white, metallic 1, roughness 1");
+  for k in 0..16 {
+    assert(sc.nodes[0].transform.m[k] == (if k % 5 == 0 { 1.0 } else { 0.0 }), "a node with no transform stands at the identity");
+  }
+}
+
+// RiggedFigure.glb: a human figure 1.45 m tall, its skin left out, read in its bind
+// pose.  The mesh stands along +z; its parent "Z_UP" turns +z to +y.
+fn test_rigged_figure() {
+  r = load_scene_glb("data/RiggedFigure.glb");
+  assert(r.why == "", "RiggedFigure.glb reads: {r.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 1 && sc.nodes.len() == 1, "the one drawing node, its joints not drawn");
+  m = sc.meshes[0];
+  assert(m.name == "Proxy" && sc.nodes[0].name == "Proxy", "mesh and node named Proxy");
+  assert(m.vertices.len() == 370, "370 vertices: {m.vertices.len()}");
+  assert(m.triangles.len() == 256, "768 indices are 256 triangles: {m.triangles.len()}");
+  lo = m.vertices[0].pos;
+  hi = m.vertices[0].pos;
+  for v in m.vertices {
+    lo = vec3(min(lo.x, v.pos.x), min(lo.y, v.pos.y), min(lo.z, v.pos.z));
+    hi = vec3(max(hi.x, v.pos.x), max(hi.y, v.pos.y), max(hi.z, v.pos.z));
+  }
+  assert(near(lo.x, -0.5894609689712524) && near(lo.y, -0.19497710466384888) && near(lo.z, 0.0),
+         "the accessor's min: {lo.x} {lo.y} {lo.z}");
+  assert(near(hi.x, 0.5894609689712524) && near(hi.y, 0.13091780245304108) && near(hi.z, 1.4499199390411377),
+         "the accessor's max: {hi.x} {hi.y} {hi.z}");
+  mt = sc.materials[sc.nodes[0].material_idx]!;
+  assert(mt.name == "Default-effect" && near(mt.base_color_r, 0.8) && near(mt.base_color_g, 0.8)
+         && near(mt.base_color_b, 0.8), "the grey material");
+
+  g = load_glb("data/RiggedFigure.glb");
+  top = g.mesh.vertices[0].pos.y;
+  for v in g.mesh.vertices { top = max(top, v.pos.y); }
+  assert(near(top, 1.4499199390411377), "baked, it stands along +y to its height: {top}");
+}
+
+// What save_scene_glb writes, load_scene_glb reads back: each mesh's corners as the
+// 32-bit floats the file holds, its triangles, its material and its node's matrix.
+fn test_round_trip() {
+  sc = scene("trip");
+  a = cube();
+  b = sphere("ball", 0.5, 6, 4);
+  ia = sc.add_mesh(a);
+  ib = sc.add_mesh(b);
+  ma = sc.add_material(material_color("red", 0.9, 0.1, 0.2));
+  mb = sc.add_material(material_metal("steel", 0.6, 0.6, 0.65, 0.3));
+  sc.add_node(node_at("box", ia, ma, mat4_mul(mat4_translate(2.0, 0.0, -1.0), mat4_rotate_y(0.5))));
+  sc.add_node(node_at("ball", ib, mb, mat4_scale(1.0, 2.0, 1.0)));
+  sc.add_light(point_light("lamp", 1.0, 1.0, 1.0, 5.0, vec3(0.0, 3.0, 0.0)));
+  save_scene_glb(sc, "rt_scene.glb");
+  r = load_scene_glb("rt_scene.glb");
+  delete("rt_scene.glb");
+  assert(r.why == "", "the written file reads: {r.why}");
+  back = r.scene;
+  assert(back.name == "trip", "the scene's name: {back.name}");
+  assert(back.meshes.len() == 2 && back.materials.len() == 2, "two meshes, two materials");
+  assert(back.nodes.len() == 2, "two drawing nodes; the light's node draws nothing: {back.nodes.len()}");
+  for i in 0..2 {
+    was = sc.meshes[i];
+    got = back.meshes[i];
+    assert(got.name == was.name, "mesh {i} named {was.name}: {got.name}");
+    assert(got.vertices.len() == was.vertices.len() && got.triangles.len() == was.triangles.len(),
+           "mesh {i} keeps its counts");
+    for k in 0..was.vertices.len() {
+      wv = was.vertices[k];
+      gv = got.vertices[k];
+      assert(gv.pos.x == (wv.pos.x as single) as float && gv.pos.y == (wv.pos.y as single) as float
+             && gv.pos.z == (wv.pos.z as single) as float, "mesh {i} corner {k} as a 32-bit float");
+      assert(gv.normal.z == (wv.normal.z as single) as float && gv.uv.y == (wv.uv.y as single) as float,
+             "mesh {i} vertex {k}'s normal and uv as 32-bit floats");
+    }
+    for k in 0..was.triangles.len() {
+      assert(got.triangles[k].a == was.triangles[k].a && got.triangles[k].b == was.triangles[k].b
+             && got.triangles[k].c == was.triangles[k].c, "mesh {i} triangle {k}");
+    }
+    wn = sc.nodes[i];
+    gn = back.nodes[i];
+    assert(gn.name == wn.name && gn.mesh_idx == wn.mesh_idx && gn.material_idx == wn.material_idx,
+           "node {i}: {gn.name} {gn.mesh_idx} {gn.material_idx}");
+    for k in 0..16 {
+      assert(near(gn.transform.m[k], wn.transform.m[k]), "node {i} matrix [{k}]: {gn.transform.m[k]} {wn.transform.m[k]}");
+    }
+    wm = sc.materials[i];
+    gm = back.materials[i];
+    assert(gm.name == wm.name && near(gm.base_color_r, wm.base_color_r) && near(gm.base_color_g, wm.base_color_g)
+           && near(gm.base_color_b, wm.base_color_b) && near(gm.metallic, wm.metallic) && near(gm.roughness, wm.roughness),
+           "material {i}: {gm.name}");
+  }
+}
+
+// A node that mirrors, baked: its triangles' corners are swapped so they still face
+// the way their turned normals do.
+fn test_mirror_baked() {
+  sc = scene("mirror");
+  im = sc.add_mesh(cube());
+  mm = sc.add_material(material("plain"));
+  sc.add_node(node_at("flipped", im, mm, mat4_scale(-1.0, 1.0, 1.0)));
+  save_scene_glb(sc, "rt_mirror.glb");
+  g = load_glb("rt_mirror.glb");
+  delete("rt_mirror.glb");
+  assert(g.why == "", "the mirrored file reads: {g.why}");
+  c = cube();
+  assert(faces_out(c), "the cube faces out to start with");
+  assert(faces_out(g.mesh), "mirrored and baked, it still faces out");
+  t0 = c.triangles[0];
+  assert(g.mesh.triangles[0].a == t0.a && g.mesh.triangles[0].b == t0.c && g.mesh.triangles[0].c == t0.b,
+         "the first triangle's last two corners swapped");
+  v0 = g.mesh.vertices[0];
+  assert(v0.pos.x == -c.vertices[0].pos.x && v0.normal.x == -c.vertices[0].normal.x, "x mirrored, normal too");
+}
+
+// A glb file holding `json` and, as its binary chunk, the 32-bit floats `floats`: the
+// smallest file a test can describe in full.
+fn write_glb(path: text, json: text, floats: const vector<single>) {
+  write_glb_parts(path, json, floats, [], []);
+}
+
+// A glb file whose binary chunk is `floats`, then `words` (32-bit integers), then
+// `octets`, padded to four bytes; `json` names where each part starts.
+fn write_glb_parts(path: text, json: text, floats: const vector<single>, words: const vector<i32>, octets: const vector<u8>) {
+  padded = json;
+  while padded.len() % 4 != 0 { padded += " "; }
+  raw = floats.len() * 4 + words.len() * 4 + octets.len();
+  pad = (4 - raw % 4) % 4;
+  f = file(path);
+  f#format = LittleEndian;
+  f.set_file_size(0);
+  f += 0x46546C67 as i32;
+  f += 2 as i32;
+  f += (12 + 8 + padded.len() + 8 + raw + pad) as i32;
+  f += padded.len() as i32;
+  f += 0x4E4F534A as i32;
+  f += padded;
+  f += (raw + pad) as i32;
+  f += 0x004E4942 as i32;
+  f += floats;
+  f += words;
+  f += octets;
+  for _ in 0..pad { f += 0 as u8; }
+}
+
+// JSON written with ' for " and < > for { }, so a test's file reads as the file.
+fn js(t: text) -> text {
+  t.replace("'", "\"").replace("<", "{{").replace(">", "}}")
+}
+
+// The JSON of a file with one node drawing one mesh of the given primitives, over one
+// buffer of `floats` 32-bit floats; accessor 0 is every float as x y z positions.
+fn one_mesh_json(primitives: text, floats: integer) -> text {
+  n = floats / 3;
+  "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],"
+    + "\"nodes\":[{{\"name\":\"n\",\"mesh\":0}}],\"meshes\":[{{\"name\":\"m\",\"primitives\":[{primitives}]}}],"
+    + "\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":{n},\"type\":\"VEC3\"}}],"
+    + "\"bufferViews\":[{{\"buffer\":0,\"byteLength\":{floats * 4}}}],\"buffers\":[{{\"byteLength\":{floats * 4}}}]}}"
+}
+
+// Every vertex of m faces +z, and each triangle has corners of its own.
+fn flat_up(m: const Mesh) -> boolean {
+  for v in m.vertices {
+    if v.normal.x != 0.0 || v.normal.y != 0.0 || v.normal.z != 1.0 { return false; }
+  }
+  m.vertices.len() == 3 * m.triangles.len()
+}
+
+// A primitive without normals gets flat ones, each triangle facing its own way with
+// its own corners; one without indices takes its vertices in order; a strip and a
+// fan become triangles that keep the winding; points and lines draw nothing.
+fn test_primitive_shapes() {
+  quad: vector<single> = [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f];
+  write_glb("rt_tri.glb", one_mesh_json("{{\"attributes\":{{\"POSITION\":0}}}}", 9), quad[0..9]);
+  r = load_scene_glb("rt_tri.glb");
+  delete("rt_tri.glb");
+  assert(r.why == "", "a bare triangle reads: {r.why}");
+  m = r.scene.meshes[0];
+  assert(m.triangles.len() == 1 && flat_up(m), "one triangle, its flat normal +z");
+  assert(m.vertices[1].pos.x == 1.0 && m.vertices[2].pos.y == 1.0, "its corners in the file's order");
+
+  // A strip 0 1 2 3 is the triangles 0 1 2 and 2 1 3.
+  write_glb("rt_strip.glb", one_mesh_json("{{\"attributes\":{{\"POSITION\":0}},\"mode\":5}}", 12), quad);
+  r = load_scene_glb("rt_strip.glb");
+  delete("rt_strip.glb");
+  m = r.scene.meshes[0];
+  assert(r.why == "" && m.triangles.len() == 2 && flat_up(m), "a strip of four: two triangles facing +z");
+  assert(m.vertices[3].pos.y == 1.0 && m.vertices[4].pos.x == 1.0 && m.vertices[5].pos.x == 1.0
+         && m.vertices[5].pos.y == 1.0, "the second is 2 1 3");
+
+  // A fan round 0 over 1 3 2 is the triangles 0 1 3 and 0 3 2.
+  fan: vector<single> = [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f];
+  write_glb("rt_fan.glb", one_mesh_json("{{\"attributes\":{{\"POSITION\":0}},\"mode\":6}}", 12), fan);
+  r = load_scene_glb("rt_fan.glb");
+  delete("rt_fan.glb");
+  m = r.scene.meshes[0];
+  assert(r.why == "" && m.triangles.len() == 2 && flat_up(m), "a fan of four: two triangles facing +z");
+  assert(m.vertices[3].pos.x == 0.0 && m.vertices[4].pos.y == 1.0 && m.vertices[5].pos.x == 0.0
+         && m.vertices[5].pos.y == 1.0, "the second is 0 2 3");
+
+  write_glb("rt_points.glb", one_mesh_json("{{\"attributes\":{{\"POSITION\":0}},\"mode\":0}},{{\"attributes\":{{\"POSITION\":0}}}}", 9), quad[0..9]);
+  r = load_scene_glb("rt_points.glb");
+  delete("rt_points.glb");
+  assert(r.why == "" && r.scene.meshes.len() == 1 && r.scene.nodes.len() == 1,
+         "the points draw nothing, the triangle beside them is read: {r.scene.meshes.len()}");
+  assert(r.scene.meshes[0].name == "m.1" && r.scene.nodes[0].name == "n",
+         "the triangle is primitive 1 of two: {r.scene.meshes[0].name} {r.scene.nodes[0].name}");
+
+  two = one_mesh_json(js("<'attributes':<'POSITION':0>>,<'attributes':<'POSITION':0>,'mode':6>"), 9);
+  write_glb("rt_two.glb", two, quad[0..9]);
+  r = load_scene_glb("rt_two.glb");
+  delete("rt_two.glb");
+  assert(r.why == "" && r.scene.meshes.len() == 2 && r.scene.materials.len() == 1 && r.scene.materials[0].name == "default",
+         "two primitives without a material share one default: {r.scene.materials.len()}");
+}
+
+// The parts of the file the next tests share: three corners interleaved with their
+// normals (24 bytes a vertex), 8-bit indices, 8-bit normalized texture coordinates and
+// 32-bit indices.  The corners (0 0 0) (1 0 0) (0 1 0); the normals distinct, so a
+// stride read wrong shows.
+fn shared_floats() -> vector<single> {
+  [0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+   1.0f, 0.0f, 0.0f, 0.0f, 0.6f, 0.8f,
+   0.0f, 1.0f, 0.0f, 0.6f, 0.0f, 0.8f]
+}
+
+// Accessors 0 POSITION and 1 NORMAL in view 0 (bytes 0..72, stride 24), 2 the 8-bit
+// indices 2 1 0 (view 1, bytes 96..99), 3 the 8-bit texture coordinates (view 2, bytes
+// 99..105, normalized), 4 the 32-bit indices 0 1 2 (view 3, bytes 72..84), 5 the 16-bit
+// texture coordinates (view 4, bytes 84..96, normalized).  The second primitive has a
+// material with no PBR block.
+fn shared_json(nodes: text, scenes: text) -> text {
+  js("<'asset':<'version':'2.0'>,{scenes}'nodes':[{nodes}],'materials':[<'name':'bare'>],"
+    + "'meshes':[<'name':'m','primitives':["
+    + "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':3>,'indices':2>,"
+    + "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':5>,'indices':4,'material':0>]>],"
+    + "'accessors':[<'bufferView':0,'byteOffset':0,'componentType':5126,'count':3,'type':'VEC3'>,"
+    + "<'bufferView':0,'byteOffset':12,'componentType':5126,'count':3,'type':'VEC3'>,"
+    + "<'bufferView':1,'componentType':5121,'count':3,'type':'SCALAR'>,"
+    + "<'bufferView':2,'componentType':5121,'normalized':true,'count':3,'type':'VEC2'>,"
+    + "<'bufferView':3,'componentType':5125,'count':3,'type':'SCALAR'>,"
+    + "<'bufferView':4,'componentType':5123,'normalized':true,'count':3,'type':'VEC2'>],"
+    + "'bufferViews':[<'buffer':0,'byteOffset':0,'byteLength':72,'byteStride':24>,"
+    + "<'buffer':0,'byteOffset':96,'byteLength':3>,<'buffer':0,'byteOffset':99,'byteLength':6>,"
+    + "<'buffer':0,'byteOffset':72,'byteLength':12>,<'buffer':0,'byteOffset':84,'byteLength':12>],"
+    + "'buffers':[<'byteLength':108>]>")
+}
+
+// The 16-bit coordinates (0 65535) (65535 0) (0 0), two to a 32-bit word, low first.
+fn write_shared(path: text, nodes: text, scenes: text) {
+  write_glb_parts(path, shared_json(nodes, scenes), shared_floats(),
+                  [0 as i32, 1 as i32, 2 as i32, -65536 as i32, 65535 as i32, 0 as i32],
+                  [2 as u8, 1 as u8, 0 as u8, 0 as u8, 0 as u8, 255 as u8, 0 as u8, 0 as u8, 255 as u8]);
+}
+
+// Interleaved attributes are read by their stride and offset; 8-bit and 32-bit indices
+// alike; normalized 8-bit texture coordinates as their fraction of 255.
+fn test_accessor_forms() {
+  write_shared("rt_forms.glb", "<'mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_forms.glb");
+  delete("rt_forms.glb");
+  assert(r.why == "", "the hand-built file reads: {r.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 2 && sc.meshes[0].name == "m.0" && sc.meshes[1].name == "m.1",
+         "one mesh of two primitives is two meshes");
+  m = sc.meshes[0];
+  assert(m.vertices.len() == 3, "three vertices");
+  p1 = m.vertices[1].pos;
+  n1 = m.vertices[1].normal;
+  n2 = m.vertices[2].normal;
+  assert(p1.x == 1.0 && p1.y == 0.0 && p1.z == 0.0, "corner 1 from bytes 24..36: {p1.x} {p1.y} {p1.z}");
+  assert(n1.x == 0.0 && n1.y == (0.6f as float) && n1.z == (0.8f as float), "normal 1 from bytes 36..48");
+  assert(n2.x == (0.6f as float) && n2.y == 0.0 && n2.z == (0.8f as float), "normal 2 from bytes 60..72");
+  t = m.triangles[0];
+  assert(m.triangles.len() == 1 && t.a == 2 && t.b == 1 && t.c == 0, "8-bit indices 2 1 0: {t.a} {t.b} {t.c}");
+  assert(m.vertices[0].uv.x == 0.0 && m.vertices[1].uv.x == 1.0 && m.vertices[1].uv.y == 0.0
+         && m.vertices[2].uv.y == 1.0, "the coordinates 0 and 255 are 0 and 1");
+  u = sc.meshes[1].triangles[0];
+  assert(u.a == 0 && u.b == 1 && u.c == 2, "32-bit indices 0 1 2: {u.a} {u.b} {u.c}");
+  w = sc.meshes[1].vertices;
+  assert(w[0].uv.x == 0.0 && w[0].uv.y == 1.0 && w[1].uv.x == 1.0 && w[1].uv.y == 0.0 && w[2].uv.y == 0.0,
+         "the 16-bit coordinates 0 and 65535 are 0 and 1: {w[0].uv.x} {w[0].uv.y} {w[1].uv.x} {w[1].uv.y} {w[2].uv.y}");
+  bare = sc.materials[sc.nodes[1].material_idx];
+  assert(bare.name == "bare" && bare.base_color_r == 1.0 && bare.base_color_a == 1.0 && bare.metallic == 1.0
+         && bare.roughness == 1.0, "a material with no PBR block has glTF's defaults");
+}
+
+// A node's translation, rotation and scale are T · R · S, a child's world transform
+// is its parent's times its own, and a mesh two nodes draw is read once.
+fn test_node_tree() {
+  h = 0.7071067811865476;
+  write_shared("rt_tree.glb",
+    "<'translation':[10,0,0],'children':[1,2]>,<'rotation':[0,0,{h},{h}],'scale':[2,2,2],'mesh':0>,"
+    + "<'name':'again','mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_tree.glb");
+  delete("rt_tree.glb");
+  assert(r.why == "", "the tree reads: {r.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 2, "the mesh is read once, though two nodes draw it: {sc.meshes.len()}");
+  assert(sc.nodes.len() == 4, "each drawing node, once per primitive: {sc.nodes.len()}");
+  assert(sc.nodes[0].name == "node1.0" && sc.nodes[1].name == "node1.1" && sc.nodes[2].name == "again.0"
+         && sc.nodes[3].mesh_idx == 1, "named node, primitive: {sc.nodes[0].name} {sc.nodes[2].name}");
+  // (1 0 0) scaled to (2 0 0), turned a quarter about +z to (0 2 0), moved to (10 2 0).
+  q = mat4_transform(sc.nodes[0].transform, vec3(1.0, 0.0, 0.0));
+  assert(near(q.x, 10.0) && near(q.y, 2.0) && near(q.z, 0.0), "parent · (T R S) of the child: {q.x} {q.y} {q.z}");
+  z = mat4_transform(sc.nodes[1].transform, vec3(0.0, 0.0, 1.0));
+  assert(near(z.x, 10.0) && near(z.y, 0.0) && near(z.z, 2.0), "+z scaled, not turned: {z.x} {z.y} {z.z}");
+  a = mat4_transform(sc.nodes[2].transform, vec3(1.0, 0.0, 0.0));
+  assert(near(a.x, 11.0) && near(a.y, 0.0), "the second node only moved: {a.x} {a.y}");
+}
+
+// With no scene, every node no other node holds is a root; children that loop back
+// are refused rather than walked for ever.
+fn test_roots_and_loops() {
+  write_shared("rt_noscene.glb", "<'children':[1]>,<'mesh':0>", "");
+  r = load_scene_glb("rt_noscene.glb");
+  delete("rt_noscene.glb");
+  assert(r.why == "" && r.scene.nodes.len() == 2, "node 1 is drawn once, under node 0: {r.scene.nodes.len()}");
+
+  write_shared("rt_loop.glb", "<'children':[1]>,<'children':[0],'mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_loop.glb");
+  delete("rt_loop.glb");
+  assert(r.why.find("is its own ancestor") != null && r.scene.nodes.len() == 0, "a loop: {r.why}");
+}
+
+// A 16-bit index from 32768 up, in a mesh of 32769 vertices: vertex k at (k 0 1), the
+// indices 0 32768 1.
+fn test_wide_index() {
+  n = 32769;
+  corners: vector<single> = [];
+  for k in 0..n { corners += [k as single, 0.0f, 1.0f]; }
+  json = one_mesh_json(js("<'attributes':<'POSITION':0>,'indices':1>"), n * 3)
+    .replace("\"type\":\"VEC3\"}}]", "\"type\":\"VEC3\"}},{{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}}]")
+    .replace("\"byteLength\":{n * 12}}}],\"buffers\"", "\"byteLength\":{n * 12}}},{{\"buffer\":0,\"byteOffset\":{n * 12},\"byteLength\":6}}],\"buffers\"");
+  write_glb_parts("rt_wide.glb", json, corners, [], [0 as u8, 0 as u8, 0 as u8, 128 as u8, 1 as u8, 0 as u8]);
+  r = load_scene_glb("rt_wide.glb");
+  delete("rt_wide.glb");
+  assert(r.why == "", "the wide file reads: {r.why}");
+  // No normals, so the triangle gets corners of its own (flat), taken from the indices.
+  v = r.scene.meshes[0].vertices;
+  assert(v.len() == 3, "one flat triangle: {v.len()}");
+  assert(v[0].pos.x == 0.0 && v[1].pos.x == 32768.0 && v[2].pos.x == 1.0,
+         "its corners are vertices 0 32768 1: {v[0].pos.x} {v[1].pos.x} {v[2].pos.x}");
+}
+
+// A file that is not what it should be is named, and the scene left empty.
+fn test_refusals() {
+  r = load_scene_glb("data/no-such.glb");
+  assert(r.why.find("does not exist") != null && r.scene.meshes.len() == 0, "a missing file: {r.why}");
+
+  {tf = file("rt_text.glb"); tf.write("this is not a binary glTF file at all");}
+  r = load_scene_glb("rt_text.glb");
+  delete("rt_text.glb");
+  assert(r.why.find("is not a glTF 2.0 binary file") != null, "text: {r.why}");
+
+  {sf = file("rt_short.glb"); sf.write("glTF");}
+  r = load_scene_glb("rt_short.glb");
+  delete("rt_short.glb");
+  assert(r.why.find("too short") != null, "four bytes: {r.why}");
+
+  box = read_bytes("data/Box.glb") ?? [];
+  assert(box.len() == 1664, "Box.glb is 1664 bytes");
+  cut = box[0..1200];
+  write_bytes("rt_cut.glb", cut);
+  r = load_scene_glb("rt_cut.glb");
+  delete("rt_cut.glb");
+  assert(r.why.find("is not a glTF 2.0 binary file") != null, "a header longer than the file: {r.why}");
+
+  // The first chunk's type (bytes 16..20) said to be BIN.
+  not_json = box;
+  not_json[16] = 66;
+  not_json[17] = 73;
+  not_json[18] = 78;
+  not_json[19] = 0;
+  write_bytes("rt_type.glb", not_json);
+  r = load_scene_glb("rt_type.glb");
+  delete("rt_type.glb");
+  assert(r.why.find("does not start with its JSON chunk") != null, "a first chunk that is not JSON: {r.why}");
+
+  // The BIN chunk's length (bytes 1008..1012, after the 988-byte JSON chunk) said to be
+  // 64: the positions, 576 bytes in, reach past it.
+  short_bin = box;
+  short_bin[1008] = 64;
+  short_bin[1009] = 0;
+  short_bin[1010] = 0;
+  short_bin[1011] = 0;
+  write_bytes("rt_bin.glb", short_bin);
+  r = load_scene_glb("rt_bin.glb");
+  g = load_glb("rt_bin.glb");
+  delete("rt_bin.glb");
+  assert(r.why.find("accessor 2 reaches past") != null && r.scene.meshes.len() == 0,
+         "an accessor past the binary chunk: {r.why}");
+  assert(g.why == r.why && g.mesh.vertices.len() == 0, "load_glb passes the refusal on: {g.why}");
+
+  // An index equal to the vertex count, and an accessor of four corners in a view of three.
+  past = one_mesh_json(js("<'attributes':<'POSITION':0>,'indices':1>"), 9)
+    .replace("\"type\":\"VEC3\"}}]", "\"type\":\"VEC3\"}},{{\"bufferView\":1,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"}}]")
+    .replace("\"byteLength\":36}}]", "\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12}}]");
+  write_glb_parts("rt_index.glb", past, [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f],
+                  [0 as i32, 1 as i32, 3 as i32], []);
+  r = load_scene_glb("rt_index.glb");
+  delete("rt_index.glb");
+  assert(r.why.find("has an index past its 3 vertices") != null, "index 3 of three vertices: {r.why}");
+
+  four = one_mesh_json(js("<'attributes':<'POSITION':0>>"), 9).replace("\"count\":3", "\"count\":4");
+  write_glb("rt_four.glb", four, [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f]);
+  r = load_scene_glb("rt_four.glb");
+  delete("rt_four.glb");
+  assert(r.why.find("accessor 0 reaches past") != null, "four corners in a view of three: {r.why}");
+
+  write_shared("rt_matrix.glb", "<'matrix':[1,0,0,0,0,1,0,0,0,0,1,0],'mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_matrix.glb");
+  delete("rt_matrix.glb");
+  assert(r.why.find("node 0 has a matrix that is not 16 numbers") != null, "a matrix of 12: {r.why}");
+
+  outside = js("<'asset':<'version':'2.0'>,'buffers':[<'uri':'data.bin','byteLength':12>]>");
+  write_glb("rt_uri.glb", outside, []);
+  r = load_scene_glb("rt_uri.glb");
+  delete("rt_uri.glb");
+  assert(r.why.find("keeps buffer 0 outside the file") != null, "an external buffer: {r.why}");
+
+  flat = js("<'attributes':<'POSITION':0>>").replace("'", "");
+  vec2_json = one_mesh_json(flat, 9).replace("VEC3", "VEC2");
+  write_glb("rt_vec2.glb", vec2_json, [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f]);
+  r = load_scene_glb("rt_vec2.glb");
+  delete("rt_vec2.glb");
+  assert(r.why.find("accessor 0 is not 3 components") != null, "positions of two components: {r.why}");
+
+  sparse_json = one_mesh_json(flat, 9).replace("\"type\":\"VEC3\"", "\"type\":\"VEC3\",\"sparse\":{{}}");
+  write_glb("rt_sparse.glb", sparse_json, [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f]);
+  r = load_scene_glb("rt_sparse.glb");
+  delete("rt_sparse.glb");
+  assert(r.why.find("is sparse") != null, "a sparse accessor: {r.why}");
+}

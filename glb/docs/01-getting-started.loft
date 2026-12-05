@@ -1,15 +1,16 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @NAME: Getting Started
-// @TITLE: Write a mesh or a whole scene to a .glb file, and check the file, because the save answers nothing.
+// @TITLE: Write a mesh or a whole scene to a .glb file and check the file, because the save answers nothing; read a .glb file back.
 //
 // `glb` writes a `mesh3d` `Mesh` or `Scene` as a glTF 2.0 binary (`.glb`) that Blender,
 // three.js and gltf-validator open: positions, normals and texture coordinates, indexed
 // triangles, PBR materials, node transforms and punctual lights.
 //
-// It only writes. It does not read a `.glb` back, draw anything, or convert other formats —
-// and it writes no cameras: a `Scene`'s cameras stay in the scene. The types it writes are
-// `mesh3d`'s; drawing them is `graphics`' job.
+// It also reads a `.glb` file — its own, or one a modelling tool wrote — into the same types:
+// the meshes, the materials, and each node at its world transform.  It does not draw anything
+// or convert other formats; it writes no cameras, and reads no skins, animations, cameras,
+// lights or textures. The types are `mesh3d`'s; drawing them is `graphics`' job.
 use mesh3d::*;
 use glb::*;
 
@@ -38,6 +39,7 @@ fn main() {
   // still compiles, but its assertions never run.
   the_save_answers_nothing();
   a_scene_carries_what_a_mesh_cannot();
+  reading_a_file_back();
 }
 
 // That prints:
@@ -90,8 +92,35 @@ fn a_scene_carries_what_a_mesh_cannot() {
   println("scene   : materials, transforms and lights travel with save_scene_glb");
 }
 
+// ## Reading a file back
+//
+// `load_scene_glb(path)` answers a `GlbScene`: the scene, and `why`, which is "" when the file
+// was read and otherwise names the first thing wrong with it — the scene is empty then. Each
+// node of the file that draws a mesh becomes a scene node at its WORLD transform, its parents'
+// matrices multiplied in. `load_glb(path)` bakes all of it into one mesh, for a model a game
+// draws whole. Both stay in glTF's axes, +y up.
+
+fn reading_a_file_back() {
+  sc = scene("shelf");
+  box = sc.add_mesh(cube());
+  oak = sc.add_material(material_color("oak", 0.6, 0.4, 0.2));
+  sc.add_node(node_at("crate", box, oak, mat4_translate(0.0, 1.0, 0.0)));
+  path = out_path("shelf");
+  glb::save_scene_glb(sc, path);
+  back = glb::load_scene_glb(path);
+  _ = delete(path);
+  assert(back.why == "", "the file reads back: {back.why}");
+  assert(back.scene.materials[0].name == "oak" && back.scene.nodes[0].transform.m[13] == 1.0,
+         "with its material and its node's place");
+  println("read    : {back.scene.meshes[0].vertices.len()} vertices, material {back.scene.materials[0].name}");
+
+  missing = glb::load_scene_glb(out_path("nowhere"));
+  assert(missing.why != "" && missing.scene.meshes.len() == 0, "a missing file says why");
+}
+
 // ## Where to go next
 //
-// - `README.md` — the four contracts a signature does not carry, each linked to its test.
+// - `README.md` — the contracts a signature does not carry, each linked to its test.
 // - `tests/worked-examples.loft` — `@GLB-001` … `@GLB-004`, including the out-of-range index
-//   and the empty mesh that both write a well-formed container around an invalid glTF.
+//   and the empty mesh that both write a well-formed container around an invalid glTF, and
+//   `@GLB-010` / `@GLB-011` for reading.
