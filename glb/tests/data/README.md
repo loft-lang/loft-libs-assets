@@ -8,7 +8,7 @@ covered by this package's licence; each keeps its own.
 |---|---|---|---|
 | `Box.glb` | a node with a matrix over a child drawing one mesh; a named material; normals and positions sharing one strided buffer view | Cesium | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `BoxVertexColors.glb` | a mesh with no material (glTF's default), vertex colours the reader leaves out | Marco Hutter | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
-| `RiggedFigure.glb` | a low-detail human figure with a skin: read in its bind pose, the skin left out | Cesium | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| `RiggedFigure.glb` | a low-detail human figure with a skin: read in its bind pose by `load_glb`, posed by its joints through `load_rig_glb` | Cesium | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 SHA-256:
 
