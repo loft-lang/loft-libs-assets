@@ -29,6 +29,16 @@ whether this package or a modelling tool wrote it.
 - `load_glb(path: text) -> GlbMesh` — the same file baked into one
   `Mesh`: every drawn primitive at its world transform, for a model a
   program draws whole.
+- `load_rig_glb(path: text) -> GlbRig` — a skinned figure, its node
+  tree kept: each node's own transform, each skin's joints and inverse
+  bind matrices, and each vertex's four joints and weights.
+- `pose_glb(rig, turns: vector<GlbTurn>) -> GlbMesh` — the figure with
+  its joints turned, as one `Mesh` like `load_glb`'s.  A `GlbTurn` names
+  a joint, an axis in the scene's axes and degrees, turned by the
+  right-hand rule about the joint's place in the pose; the joints under
+  it turn with it.  No turns is the pose the file stands in.
+- `joint_glb(rig, turns, joint: text) -> GlbPlace` — where a joint
+  stands in that pose, to place the figure by it (hips on a seat).
 
 Output format: glTF 2.0 binary spec, JSON chunk + BIN chunk, float32
 positions + normals + UVs, indexed triangles, pbrMetallicRoughness
@@ -39,10 +49,11 @@ cone, as `mesh3d`'s `Light` carries none).
 Input: the same container, with positions and normals as float32 and
 texture coordinates as float32 or normalized u8 / u16; indices as u8,
 u16 or u32; triangles, strips and fans; node matrices or
-translation · rotation · scale, through any depth of children.  A
-primitive without normals gets flat ones.  Left out: points and lines,
-skins and animations (a rigged figure reads in its bind pose), morph
-targets, textures, vertex colours, cameras and lights.  Refused, with
+translation · rotation · scale, through any depth of children; skins,
+with joints as u8 or u16 and weights as float32 or normalized u8 / u16,
+through `load_rig_glb`.  A primitive without normals gets flat ones.
+Left out: points and lines, animations (a pose is the turns a program
+gives), morph targets, textures, vertex colours, cameras and lights.  Refused, with
 `why` set: an external buffer (a `uri`), a sparse accessor, and any
 accessor, view or index that reaches past what holds it.  Both stay in
 glTF's axes, +y up.  A guide: [docs/01-getting-started.loft](docs/01-getting-started.loft).
@@ -63,6 +74,7 @@ will accept.  The two readers answer a value even for a file they cannot read: t
 | **An empty mesh writes a valid container around an invalid glTF** — right magic, right chunk headers, matching total length, and accessors declaring `"count":0`, which glTF 2.0 forbids.  Validate before saving; nothing downstream will. | [`@GLB-004`](tests/worked-examples.loft) |
 | **A read answers even when it fails:** check `why` before the scene.  A missing file, a cut-off file and an index past its vertices all answer an empty scene with `why` naming the path and the first fault; nothing is half-read.  A scene's node carries its WORLD transform, so the file's tree is gone and an instanced mesh appears once per node. | [`@GLB-010`](tests/worked-examples.loft) |
 | **`load_glb` bakes in glTF's axes:** +y is up, so a program with +z up turns the mesh itself.  Baking a mirrored node swaps each triangle's corners, so the faces still point out. | [`@GLB-011`](tests/worked-examples.loft) |
+| **A pose is turns about the joints, in the scene's axes, made from the root down:** an axis is a direction of the scene (glTF's, +y up, the figure facing +z), not of the joint, so "about +x" bends a knee the same way whatever the hip did; two turns of one joint are made in the order given.  A misspelt joint answers no figure and a `why`, never the figure unposed. | [`@GLB-012`](tests/worked-examples.loft) |
 
 ## Dependencies
 

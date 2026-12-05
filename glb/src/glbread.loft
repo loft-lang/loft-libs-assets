@@ -10,9 +10,13 @@
 //   - the node tree is flattened: each node drawing a mesh becomes a scene node
 //     with its WORLD transform, its parents' matrices multiplied in;
 //   - each material's base colour, metallic and roughness factors.
-// What it leaves out: points and lines (they have no surface), skins, morph
-// targets, animations, cameras, lights, textures and vertex colours.  The scene
-// stays in glTF's own axes (+y up); a file meant for +z up says so in its nodes.
+// What it leaves out: points and lines (they have no surface), morph targets,
+// animations, cameras, lights, textures and vertex colours.  The scene stays in
+// glTF's own axes (+y up); a file meant for +z up says so in its nodes.
+//
+// A skinned figure is read by `load_rig_glb` instead: its node tree kept, and each
+// skinned vertex's joints and weights, so `pose_glb` can turn its joints and answer
+// the figure in that pose as one mesh.
 use mesh3d::*;
 
 // What `load_scene_glb` read: the scene, or why it could not.  `why` is "" when the
@@ -50,7 +54,8 @@ fn glb_num(v: const JsonValue, dflt: float) -> float {
 
 // The components of an accessor's `type`, 0 for a type this reader has no use for.
 fn glb_components(tp: text) -> integer {
-  if tp == "SCALAR" { 1 } else if tp == "VEC2" { 2 } else if tp == "VEC3" { 3 } else if tp == "VEC4" { 4 } else { 0 }
+  if tp == "SCALAR" { 1 } else if tp == "VEC2" { 2 } else if tp == "VEC3" { 3 } else if tp == "VEC4" { 4 }
+  else if tp == "MAT4" { 16 } else { 0 }
 }
 
 // The bytes of one component of a `componentType`, 0 for one this reader has no use for.
@@ -192,6 +197,32 @@ fn glb_indices(f: File, rd: GlbIn, doc: const JsonValue, ai: integer) -> vector<
   result
 }
 
+// Accessor `ai` as unsigned integers, `want` to an element (a skin's joint numbers, stored
+// as bytes or shorts), or none with `rd.why` set.
+fn glb_ints(f: File, rd: GlbIn, doc: const JsonValue, ai: integer, want: integer) -> vector<integer> {
+  result: vector<integer> = [];
+  sp = glb_span(rd, doc, ai, want);
+  if rd.why != "" || sp.count == 0 {
+    return result;
+  }
+  if sp.normalized || (sp.ctype != 5121 && sp.ctype != 5123) {
+    rd.why = "accessor {ai} holds fractions where joint numbers belong";
+    return result;
+  }
+  f.seek(rd.base + sp.start);
+  octets = f#read((sp.count - 1) * sp.stride + want * glb_component_size(sp.ctype)) as vector<u8>;
+  for i in 0..sp.count {
+    for c in 0..want {
+      if sp.ctype == 5121 {
+        result += [(octets[i * sp.stride + c]?) as integer];
+      } else {
+        result += [glb_u16_at(octets, i * sp.stride + 2 * c)];
+      }
+    }
+  }
+  result
+}
+
 // Element `i` of a vector of x y z triples.  The callers have checked the vector holds it.
 fn glb_vec3_at(fs: const vector<float>, i: integer) -> Vec3 {
   vec3(fs[3 * i]!, fs[3 * i + 1]!, fs[3 * i + 2]!)
@@ -210,8 +241,9 @@ fn glb_face_normal(a: const Vec3, b: const Vec3, c: const Vec3) -> Vec3 {
 // Primitive `pr` as a mesh named `name`, or an empty mesh with `rd.why` set.  The
 // vertex order of a strip or a fan is turned into triangles of the same winding.  A
 // primitive without normals gets the flat normals glTF asks for: each triangle its
-// own three corners, facing its way.
-fn glb_primitive(f: File, rd: GlbIn, doc: const JsonValue, pr: const JsonValue, name: text) -> Mesh {
+// own three corners, facing its way.  `src` gets, for each vertex of the mesh, the vertex
+// of the file it was made from, so a skin's per-vertex data follows it.
+fn glb_primitive(f: File, rd: GlbIn, doc: const JsonValue, pr: const JsonValue, name: text, src: vector<integer>) -> Mesh {
   result = mesh(name);
   attrs = pr.field("attributes");
   if !attrs.has_field("POSITION") {
@@ -266,6 +298,7 @@ fn glb_primitive(f: File, rd: GlbIn, doc: const JsonValue, pr: const JsonValue, 
   if nrm.len() > 0 {
     for v in 0..nv {
       result.add_vertex(vertex(glb_vec3_at(pos, v), glb_vec3_at(nrm, v), glb_uv_at(uv, v)));
+      src += [v];
     }
     for t in 0..tris.len() / 3 {
       result.add_triangle(tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]);
@@ -278,6 +311,7 @@ fn glb_primitive(f: File, rd: GlbIn, doc: const JsonValue, pr: const JsonValue, 
       first = result.vertices.len();
       for cv in corners {
         result.add_vertex(vertex(glb_vec3_at(pos, cv), facing, glb_uv_at(uv, cv)));
+        src += [cv];
       }
       result.add_triangle(first, first + 1, first + 2);
     }
@@ -361,21 +395,21 @@ fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, ni:
   }
 }
 
-// The scene in the glb file at `path`: its meshes, materials and the nodes that draw
-// them, each at its world transform.  `why` says what stopped the read, "" when
-// nothing did; cameras, lights, skins and animations are not read (see the header).
-// Example: @GLB-010
-pub fn load_scene_glb(path: text) -> GlbScene {
-  sc = scene(path);
-  rd = GlbIn { base: 0, blen: 0, why: "" };
-  f = file(path);
+// The glb file `f` (at `path`) opened: its header checked, its JSON chunk parsed and its BIN
+// chunk found (`rd.base`, `rd.blen`).  The JSON, or `JNull` with `rd.why` naming the first fault.
+fn glb_open(f: File, rd: GlbIn, path: text) -> JsonValue {
+  none = json_null();
   if !f#exists {
-    return GlbScene { scene: sc, why: "{path} does not exist" };
+    rd.why = "{path} does not exist";
+    return none;
   }
   size = f#size;
-  f#format = LittleEndian;
+  // Qualified: a bare variant here was resolved against this function's `JsonValue` and
+  // refused (loft#2768).
+  f#format = Format.LittleEndian;
   if size < 20 {
-    return GlbScene { scene: sc, why: "{path} is too short to be a glb file" };
+    rd.why = "{path} is too short to be a glb file";
+    return none;
   }
   // Each header word is read signed: every value a file this reader can hold has, and
   // every constant it is compared with, fits in 31 bits, at either width.
@@ -383,16 +417,19 @@ pub fn load_scene_glb(path: text) -> GlbScene {
   version = (f#read as i32) as integer;
   total = (f#read as i32) as integer;
   if magic != 0x46546C67 || version != 2 || total < 20 || total > size {
-    return GlbScene { scene: sc, why: "{path} is not a glTF 2.0 binary file" };
+    rd.why = "{path} is not a glTF 2.0 binary file";
+    return none;
   }
   jlen = (f#read as i32) as integer;
   jtype = (f#read as i32) as integer;
   if jtype != 0x4E4F534A || jlen < 0 || 20 + jlen > total {
-    return GlbScene { scene: sc, why: "{path} does not start with its JSON chunk" };
+    rd.why = "{path} does not start with its JSON chunk";
+    return none;
   }
   doc = json_parse(f#read(jlen) as text);
   if doc.kind() != "JObject" {
-    return GlbScene { scene: sc, why: "{path} has a JSON chunk that does not parse: {json_errors()}" };
+    rd.why = "{path} has a JSON chunk that does not parse: {json_errors()}";
+    return none;
   }
   bat = 20 + jlen;
   if bat + 8 <= total {
@@ -407,8 +444,24 @@ pub fn load_scene_glb(path: text) -> GlbScene {
   buffers = doc.field("buffers");
   for b in 0..buffers.len() ?? 0 {
     if buffers.item(b).has_field("uri") {
-      return GlbScene { scene: sc, why: "{path} keeps buffer {b} outside the file" };
+      rd.why = "{path} keeps buffer {b} outside the file";
+      return none;
     }
+  }
+  doc
+}
+
+// The scene in the glb file at `path`: its meshes, materials and the nodes that draw
+// them, each at its world transform.  `why` says what stopped the read, "" when
+// nothing did; cameras, lights, skins and animations are not read (see the header).
+// Example: @GLB-010
+pub fn load_scene_glb(path: text) -> GlbScene {
+  sc = scene(path);
+  rd = GlbIn { base: 0, blen: 0, why: "" };
+  f = file(path);
+  doc = glb_open(f, rd, path);
+  if rd.why != "" {
+    return GlbScene { scene: sc, why: rd.why };
   }
   sc.name = doc.field("scenes").item(glb_int(doc.field("scene"), 0)).field("name").as_text() ?? path;
 
@@ -440,7 +493,8 @@ pub fn load_scene_glb(path: text) -> GlbScene {
       pr = prims.item(p);
       mode = glb_int(pr.field("mode"), 4);
       if mode >= 4 && mode <= 6 {
-        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname });
+        made: vector<integer> = [];
+        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, made);
         if rd.why != "" {
           return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
         }
@@ -487,6 +541,49 @@ pub fn load_scene_glb(path: text) -> GlbScene {
   GlbScene { scene: sc, why: "" }
 }
 
+// What a transform does to a normal: its 3×3's cofactor columns (the inverse transpose
+// times the determinant) and that determinant, negative for a transform that mirrors.
+struct GlbLinear {
+  k0: Vec3,
+  k1: Vec3,
+  k2: Vec3,
+  det: float
+}
+
+fn glb_linear(tr: const Mat4) -> GlbLinear {
+  tm = tr.m;
+  c0 = vec3(tm[0], tm[1], tm[2]);
+  c1 = vec3(tm[4], tm[5], tm[6]);
+  c2 = vec3(tm[8], tm[9], tm[10]);
+  k0 = cross(c1, c2);
+  GlbLinear { k0: k0, k1: cross(c2, c0), k2: cross(c0, c1), det: dot3(c0, k0) }
+}
+
+// Vertex `v` moved by `tr`, its normal turned with it (`lin` is `glb_linear(tr)`).
+fn glb_moved(tr: const Mat4, lin: const GlbLinear, v: const Vertex) -> Vertex {
+  n = v.normal;
+  turned = add3(add3(scale3(lin.k0, n.x), scale3(lin.k1, n.y)), scale3(lin.k2, n.z));
+  flip = if lin.det < 0.0 { -1.0 } else { 1.0 };
+  vertex(mat4_transform(tr, v.pos), normalize3(scale3(turned, flip)), vec2(v.uv.x, v.uv.y))
+}
+
+// Mesh `sm` moved by `tr` and added to `result`.  A transform that mirrors has each
+// triangle's corners swapped, so they still face out.
+fn glb_bake(result: Mesh, tr: const Mat4, sm: const Mesh) {
+  lin = glb_linear(tr);
+  first = result.vertices.len();
+  for v in sm.vertices {
+    result.add_vertex(glb_moved(tr, lin, v));
+  }
+  for t in sm.triangles {
+    if lin.det < 0.0 {
+      result.add_triangle(first + t.a, first + t.c, first + t.b);
+    } else {
+      result.add_triangle(first + t.a, first + t.b, first + t.c);
+    }
+  }
+}
+
 // The glb file at `path` as one mesh: every node's mesh moved to where the node
 // stands, its normals turned with it — what a game draws a model with when it needs
 // no parts of it apart.  A node that mirrors (a negative determinant) has its
@@ -499,28 +596,353 @@ pub fn load_glb(path: text) -> GlbMesh {
     return GlbMesh { mesh: result, why: rs.why };
   }
   for nd in rs.scene.nodes {
-    tm = nd.transform.m;
-    c0 = vec3(tm[0], tm[1], tm[2]);
-    c1 = vec3(tm[4], tm[5], tm[6]);
-    c2 = vec3(tm[8], tm[9], tm[10]);
-    // The cofactor columns: the inverse transpose of the 3×3 times its determinant.
-    k0 = cross(c1, c2);
-    k1 = cross(c2, c0);
-    k2 = cross(c0, c1);
-    det = dot3(c0, k0);
-    flip = if det < 0.0 { -1.0 } else { 1.0 };
-    first = result.vertices.len();
-    sm = rs.scene.meshes[nd.mesh_idx];
-    for v in sm.vertices? {
-      n = v.normal;
-      turned = add3(add3(scale3(k0, n.x), scale3(k1, n.y)), scale3(k2, n.z));
-      result.add_vertex(vertex(mat4_transform(nd.transform, v.pos), normalize3(scale3(turned, flip)), v.uv));
+    glb_bake(result, nd.transform, rs.scene.meshes[nd.mesh_idx]!);
+  }
+  GlbMesh { mesh: result, why: "" }
+}
+
+// A turn of one joint for `pose_glb`: the node named `joint` turned `degrees` about
+// `axis`, a direction in the scene's axes (glTF's: +y up, a figure facing +z), through
+// the place the joint has in the pose so far — anticlockwise looking down the axis
+// towards it, as the right-hand rule turns.  The nodes under it turn with it; two turns
+// of one joint are made in the order given.
+pub struct GlbTurn {
+  pub joint: text,
+  pub axis: Vec3,
+  pub degrees: float
+}
+
+// A node of a rig: its name, its parent (-1 for a root), its own transform, and the
+// mesh and the skin it draws with (-1 for none).
+struct GlbRigNode {
+  name: text,
+  parent: integer,
+  local: Mat4,
+  mesh: integer,
+  skin: integer
+}
+
+// A skin: the nodes that are its joints, and the inverse bind matrix of each.
+struct GlbSkin {
+  joints: vector<integer>,
+  ibm: vector<Mat4>
+}
+
+// One triangle primitive of a rig: its mesh, and, when it is skinned, four joints (each
+// an index into its skin's joints) and four weights for each vertex of the mesh.
+struct GlbPiece {
+  mesh: Mesh,
+  joints: vector<integer>,
+  weights: vector<float>
+}
+
+// What `load_rig_glb` read: the file's node tree, its skins and its meshes, or why it
+// could not (`why` as `load_scene_glb`'s; "" when the file was read).
+pub struct GlbRig {
+  pub name: text,
+  nodes: vector<GlbRigNode>,
+  // every node the scene reaches, each after its parent
+  order: vector<integer>,
+  skins: vector<GlbSkin>,
+  pieces: vector<GlbPiece>,
+  // the pieces of each mesh of the file: first .. end
+  first: vector<integer>,
+  end: vector<integer>,
+  pub why: text
+}
+
+// A rig that holds nothing, `why` saying why.
+fn glb_no_rig(name: text, why: text) -> GlbRig {
+  GlbRig { name: name, nodes: [], order: [], skins: [], pieces: [], first: [], end: [], why: why }
+}
+
+// The rotation `degrees` about `axis` (not zero), by the right-hand rule.
+fn glb_axis_turn(axis: const Vec3, degrees: float) -> Mat4 {
+  u = normalize3(axis);
+  a = degrees * PI / 180.0;
+  c = cos(a);
+  s = sin(a);
+  t = 1.0 - c;
+  Mat4 { m: [
+    t * u.x * u.x + c, t * u.x * u.y + s * u.z, t * u.x * u.z - s * u.y, 0.0,
+    t * u.x * u.y - s * u.z, t * u.y * u.y + c, t * u.y * u.z + s * u.x, 0.0,
+    t * u.x * u.z + s * u.y, t * u.y * u.z - s * u.x, t * u.z * u.z + c, 0.0,
+    0.0, 0.0, 0.0, 1.0
+  ] }
+}
+
+// The skinned figure in the glb file at `path`, to pose with `pose_glb`: its nodes with
+// their own transforms and their parents, its skins (each joint's inverse bind matrix,
+// the identity when the file gives none), and each triangle primitive with the four
+// joints and weights of each vertex.  A file without skins reads too, and poses as
+// `load_glb` reads it.
+// Example: @GLB-012
+pub fn load_rig_glb(path: text) -> GlbRig {
+  rd = GlbIn { base: 0, blen: 0, why: "" };
+  f = file(path);
+  doc = glb_open(f, rd, path);
+  if rd.why != "" {
+    return glb_no_rig(path, rd.why);
+  }
+  rig = glb_no_rig(doc.field("scenes").item(glb_int(doc.field("scene"), 0)).field("name").as_text() ?? path, "");
+  nodes = doc.field("nodes");
+  nn = nodes.len() ?? 0;
+  meshes = doc.field("meshes");
+  nm = meshes.len() ?? 0;
+  skins = doc.field("skins");
+  ns = skins.len() ?? 0;
+  for ni in 0..nn {
+    nd = nodes.item(ni);
+    if nd.has_field("matrix") && (nd.field("matrix").len() ?? 0) != 16 {
+      return glb_no_rig(path, "{path}: node {ni} has a matrix that is not 16 numbers");
     }
-    for t in sm.triangles? {
-      if det < 0.0 {
-        result.add_triangle(first + t.a, first + t.c, first + t.b);
-      } else {
-        result.add_triangle(first + t.a, first + t.b, first + t.c);
+    mi = glb_int(nd.field("mesh"), -1);
+    si = glb_int(nd.field("skin"), -1);
+    if mi >= nm || si >= ns || (si >= 0 && mi < 0) {
+      return glb_no_rig(path, "{path}: node {ni} draws a mesh or a skin that does not exist");
+    }
+    rig.nodes += [GlbRigNode { name: nd.field("name").as_text() ?? "node{ni}", parent: -1,
+                               local: glb_node_matrix(nd), mesh: mi, skin: si }];
+  }
+  for ni in 0..nn {
+    kids = nodes.item(ni).field("children");
+    for c in 0..kids.len() ?? 0 {
+      ci = glb_int(kids.item(c), -1);
+      if ci < 0 || ci >= nn || ci == ni || rig.nodes[ci].parent >= 0 {
+        return glb_no_rig(path, "{path}: node {ni} holds node {ci}, which does not exist or has a parent already");
+      }
+      rig.nodes[ci].parent = ni;
+    }
+  }
+  // The roots: the scene's nodes, or every node no other node holds.  Walked from
+  // them, each node comes after its parent; a ring of nodes holding each other has
+  // no root and is not reached.
+  stack: vector<integer> = [];
+  sn = doc.field("scenes").item(glb_int(doc.field("scene"), 0));
+  if sn.kind() == "JObject" {
+    rn = sn.field("nodes");
+    for k in 0..rn.len() ?? 0 {
+      r = glb_int(rn.item(k), -1);
+      if r < 0 || r >= nn || rig.nodes[r].parent >= 0 {
+        return glb_no_rig(path, "{path}: the scene starts at node {r}, which does not exist or has a parent");
+      }
+      stack += [r];
+    }
+  } else {
+    for k in 0..nn {
+      if rig.nodes[k].parent < 0 { stack += [k]; }
+    }
+  }
+  while stack.len() > 0 {
+    ni = stack[stack.len() - 1];
+    stack.remove(stack.len() - 1);
+    rig.order += [ni];
+    kids = nodes.item(ni).field("children");
+    k = (kids.len() ?? 0) - 1;
+    while k >= 0 {
+      stack += [glb_int(kids.item(k), -1)];
+      k -= 1;
+    }
+  }
+  for si in 0..ns {
+    sk = skins.item(si);
+    js = sk.field("joints");
+    joints = [for k in 0..js.len() ?? 0 { glb_int(js.item(k), -1) }];
+    for j in joints {
+      if j < 0 || j >= nn {
+        return glb_no_rig(path, "{path}: skin {si} has joint {j}, which is no node");
+      }
+    }
+    ibm: vector<Mat4> = [];
+    if sk.has_field("inverseBindMatrices") {
+      fs = glb_floats(f, rd, doc, glb_int(sk.field("inverseBindMatrices"), -1), 16);
+      if rd.why != "" {
+        return glb_no_rig(path, "{path}: {rd.why}");
+      }
+      if fs.len() != 16 * joints.len() {
+        return glb_no_rig(path, "{path}: skin {si} has {fs.len() / 16} inverse bind matrices for {joints.len()} joints");
+      }
+      for k in 0..joints.len() {
+        ibm += [Mat4 { m: [for e in 0..16 { fs[16 * k + e] }] }];
+      }
+    } else {
+      for _ in joints { ibm += [mat4_identity()]; }
+    }
+    rig.skins += [GlbSkin { joints: joints, ibm: ibm }];
+  }
+  for m in 0..nm {
+    me = meshes.item(m);
+    mname = me.field("name").as_text() ?? "mesh{m}";
+    prims = me.field("primitives");
+    rig.first += [rig.pieces.len()];
+    np = prims.len() ?? 0;
+    for p in 0..np {
+      pr = prims.item(p);
+      mode = glb_int(pr.field("mode"), 4);
+      if mode >= 4 && mode <= 6 {
+        made: vector<integer> = [];
+        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, made);
+        attrs = pr.field("attributes");
+        pj: vector<integer> = [];
+        pw: vector<float> = [];
+        if rd.why == "" && attrs.has_field("JOINTS_0") && attrs.has_field("WEIGHTS_0") {
+          sj = glb_ints(f, rd, doc, glb_int(attrs.field("JOINTS_0"), -1), 4);
+          sw = glb_floats(f, rd, doc, glb_int(attrs.field("WEIGHTS_0"), -1), 4);
+          if rd.why == "" && sj.len() != sw.len() {
+            rd.why = "mesh {mname} has joints and weights of different counts";
+          }
+          for v in made {
+            if rd.why == "" && 4 * v + 3 >= sj.len() {
+              rd.why = "mesh {mname} has fewer joints than vertices";
+            }
+          }
+          if rd.why == "" {
+            for v in made {
+              for k in 0..4 {
+                pj += [sj[4 * v + k]];
+                pw += [sw[4 * v + k]];
+              }
+            }
+          }
+        }
+        if rd.why != "" {
+          return glb_no_rig(path, "{path}: {rd.why}");
+        }
+        rig.pieces += [GlbPiece { mesh: pm, joints: pj, weights: pw }];
+      }
+    }
+    rig.end += [rig.pieces.len()];
+  }
+  // A skinned node's pieces each carry joints, every one inside its skin.
+  for ni in 0..nn {
+    nd = rig.nodes[ni];
+    if nd.skin >= 0 {
+      nj = rig.skins[nd.skin]!.joints.len();
+      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
+        pc = rig.pieces[pi];
+        if pc.joints.len() == 0 {
+          return glb_no_rig(path, "{path}: node {ni} skins mesh {nd.mesh}, which has no joints and weights");
+        }
+        for j in pc.joints {
+          if j >= nj {
+            return glb_no_rig(path, "{path}: mesh {nd.mesh} names joint {j} of a skin with {nj}");
+          }
+        }
+      }
+    }
+  }
+  rig
+}
+
+// Why `turns` cannot pose `rig` — the rig did not read, a turn names a joint it does
+// not have, or has no axis — or "".
+fn glb_turns_why(rig: const GlbRig, turns: const vector<GlbTurn>) -> text {
+  if rig.why != "" {
+    return rig.why;
+  }
+  for t in turns {
+    if length3(t.axis) == 0.0 {
+      return "the turn of {t.joint} has no axis";
+    }
+    known = false;
+    for nd in rig.nodes {
+      if nd.name == t.joint { known = true; }
+    }
+    if !known {
+      return "{rig.name} has no joint named {t.joint}";
+    }
+  }
+  ""
+}
+
+// Each node's world transform in the pose `turns` make: its parent's times its own,
+// then each turn of it about the place that puts it.  A node the scene does not reach
+// keeps the identity.
+fn glb_world(rig: const GlbRig, turns: const vector<GlbTurn>) -> vector<Mat4> {
+  world = [for _ in rig.nodes { mat4_identity() }];
+  for ni in rig.order {
+    nd = rig.nodes[ni];
+    g = if nd.parent >= 0 { mat4_mul(world[nd.parent]!, nd.local) } else { nd.local };
+    for t in turns {
+      if t.joint == nd.name {
+        px = g.m[12];
+        py = g.m[13];
+        pz = g.m[14];
+        about = mat4_mul(mat4_translate(px, py, pz), mat4_mul(glb_axis_turn(t.axis, t.degrees), mat4_translate(-px, -py, -pz)));
+        g = mat4_mul(about, g);
+      }
+    }
+    world[ni] = g;
+  }
+  world
+}
+
+// Where a joint of a posed rig stands: `at`, in the scene's axes, or `why` it cannot be
+// told (as `pose_glb`'s, or a joint the rig does not have).
+pub struct GlbPlace {
+  pub at: Vec3,
+  pub why: text
+}
+
+// Where the node named `joint` stands in the pose `turns` make — for placing a posed
+// figure by one of its joints (a seat under the hips, a hand on a rail).
+// Example: @GLB-012
+pub fn joint_glb(rig: const GlbRig, turns: const vector<GlbTurn>, joint: text) -> GlbPlace {
+  why = glb_turns_why(rig, turns);
+  if why != "" {
+    return GlbPlace { at: vec3(0.0, 0.0, 0.0), why: why };
+  }
+  world = glb_world(rig, turns);
+  for ni in rig.order {
+    if rig.nodes[ni].name == joint {
+      g = world[ni];
+      return GlbPlace { at: vec3(g.m[12], g.m[13], g.m[14]), why: "" };
+    }
+  }
+  GlbPlace { at: vec3(0.0, 0.0, 0.0), why: "{rig.name} has no joint named {joint}" }
+}
+
+// The figure of `rig` in the pose `turns` make, as one mesh in the scene's axes — what
+// `load_glb` answers for the file, with the joints turned.  With no turns it is the pose
+// the file stands in.  A skinned vertex goes where its joints take it, each by its
+// weight; an unskinned node's mesh goes where the node is.  `why` names a turn of a
+// joint the rig does not have, or one with no axis, and is `rig.why` for a rig that did
+// not read.
+// Example: @GLB-012
+pub fn pose_glb(rig: const GlbRig, turns: const vector<GlbTurn>) -> GlbMesh {
+  result = mesh(rig.name);
+  why = glb_turns_why(rig, turns);
+  if why != "" {
+    return GlbMesh { mesh: result, why: why };
+  }
+  world = glb_world(rig, turns);
+  for ni in rig.order {
+    nd = rig.nodes[ni];
+    if nd.mesh >= 0 && nd.skin < 0 {
+      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
+        glb_bake(result, world[ni], rig.pieces[pi].mesh);
+      }
+    } else if nd.mesh >= 0 {
+      // glTF places a skinned mesh by its joints alone: the node's own transform is not used.
+      sk = rig.skins[nd.skin]!;
+      jm = [for k in 0..sk.joints.len() { mat4_mul(world[sk.joints[k]!]!, sk.ibm[k]!) }];
+      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
+        pc = rig.pieces[pi];
+        first = result.vertices.len();
+        for v in 0..pc.mesh.vertices.len() {
+          b = Mat4 { m: [for e in 0..16 { 0.0 }] };
+          for k in 0..4 {
+            w = pc.weights[4 * v + k];
+            if w != 0.0 {
+              jt = jm[pc.joints[4 * v + k]];
+              for e in 0..16 { b.m[e] += w * jt.m[e]!; }
+            }
+          }
+          result.add_vertex(glb_moved(b, glb_linear(b), pc.mesh.vertices[v]));
+        }
+        for t in pc.mesh.triangles {
+          result.add_triangle(first + t.a, first + t.b, first + t.c);
+        }
       }
     }
   }

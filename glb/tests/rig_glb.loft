@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Tests for load_rig_glb / pose_glb / joint_glb — a skinned figure posed by its joints.
+// RiggedFigure.glb (data/README.md) is a figure of 370 vertices and 19 joints under a
+// `Z_UP` node whose matrix turns (x, y, z) to (x, z, -y).  The expected places are read
+// off the file's JSON or follow from a turn by hand; the rest pose is `load_glb`'s.
+use mesh3d::*;
+use glb::*;
+
+// A product of 32-bit inverse bind matrices and node transforms lands within this of
+// the place the file's own positions give.
+fn close(a: const Vec3, b: const Vec3) -> boolean {
+  length3(sub3(a, b)) <= 0.000002
+}
+
+fn figure() -> GlbRig {
+  load_rig_glb("data/RiggedFigure.glb")
+}
+
+// With no turns, the rig is the figure `load_glb` reads: the same vertices, in the same
+// order, each where the file's positions and its `Z_UP` node put it.
+fn test_the_rest_pose_is_the_figure_as_read() {
+  rig = figure();
+  assert(rig.why == "", "RiggedFigure.glb reads as a rig: {rig.why}");
+  p = pose_glb(rig, []);
+  g = load_glb("data/RiggedFigure.glb");
+  assert(p.why == "" && g.why == "", "both answer: {p.why} {g.why}");
+  assert(p.mesh.vertices.len() == 370 && g.mesh.vertices.len() == 370, "370 vertices: {p.mesh.vertices.len()}");
+  assert(p.mesh.triangles.len() == 256, "768 indices, 256 triangles: {p.mesh.triangles.len()}");
+  for i in 0..370 {
+    assert(close(p.mesh.vertices[i].pos, g.mesh.vertices[i].pos), "vertex {i} is where load_glb puts it");
+    assert(length3(sub3(p.mesh.vertices[i].normal, g.mesh.vertices[i].normal)) <= 0.00001, "normal {i} as load_glb's");
+  }
+  for i in 0..256 {
+    a = p.mesh.triangles[i];
+    b = g.mesh.triangles[i];
+    assert(a.a == b.a && a.b == b.b && a.c == b.c, "triangle {i} has load_glb's corners");
+  }
+}
+
+// The root joint's place is its translation (0, -1.4e-7, 0.686) under `Z_UP`: (x, z, -y).
+fn test_a_joint_stands_where_the_file_puts_it() {
+  rig = figure();
+  j = joint_glb(rig, [], "torso_joint_1");
+  assert(j.why == "", "torso_joint_1 is a joint: {j.why}");
+  assert(close(j.at, vec3(0.0000000027939699, 0.6860002279281616, 0.00000014156600514)), "at (0, 0.686, 0): {j.at.x} {j.at.y} {j.at.z}");
+}
+
+// Turning the root joint turns everything under it, so every vertex turns about the
+// joint as one body: 90° about +y takes (x, y, z) from the joint to (z, y, -x).
+fn test_a_turn_of_the_root_joint_turns_the_whole_figure() {
+  rig = figure();
+  rest = pose_glb(rig, []);
+  turned = pose_glb(rig, [GlbTurn { joint: "torso_joint_1", axis: vec3(0.0, 1.0, 0.0), degrees: 90.0 }]);
+  assert(turned.why == "", "the turn poses: {turned.why}");
+  c = joint_glb(rig, [], "torso_joint_1").at;
+  for i in 0..370 {
+    d = sub3(rest.mesh.vertices[i].pos, c);
+    assert(close(turned.mesh.vertices[i].pos, add3(c, vec3(d.z, d.y, -d.x))), "vertex {i} turned a quarter about the joint");
+    n = rest.mesh.vertices[i].normal;
+    m = turned.mesh.vertices[i].normal;
+    assert(length3(sub3(m, vec3(n.z, n.y, -n.x))) <= 0.00001, "normal {i} turned with it");
+  }
+  j = joint_glb(rig, [GlbTurn { joint: "torso_joint_1", axis: vec3(0.0, 1.0, 0.0), degrees: 90.0 }], "torso_joint_1");
+  assert(close(j.at, c), "the joint turned stays where it is");
+}
+
+// A hip turned forward moves that leg and nothing beside it: the right leg's vertices
+// (x below -0.03 under the hips) stay exactly where they were, and the left foot comes
+// up in front.  The knee goes where a quarter turn about the hip takes it: about +x by
+// -90°, (y, z) from the hip to (z, -y).
+fn test_a_hip_turned_forward_moves_its_leg_only() {
+  rig = figure();
+  rest = pose_glb(rig, []);
+  lift = [GlbTurn { joint: "leg_joint_L_1", axis: vec3(1.0, 0.0, 0.0), degrees: -90.0 }];
+  up = pose_glb(rig, lift);
+  kept = 0;
+  forward = 0;
+  for i in 0..370 {
+    r = rest.mesh.vertices[i].pos;
+    q = up.mesh.vertices[i].pos;
+    if r.x < -0.03 && r.y < 0.5 {
+      assert(q.x == r.x && q.y == r.y && q.z == r.z, "right-leg vertex {i} does not move");
+      kept += 1;
+    }
+    if r.x > 0.03 && r.y < 0.1 {
+      assert(q.z > 0.4 && q.y > 0.4, "left-foot vertex {i} is up in front: {q.y} {q.z}");
+      forward += 1;
+    }
+  }
+  assert(kept > 40 && forward > 10, "both sides were looked at: {kept} {forward}");
+  hip = joint_glb(rig, [], "leg_joint_L_1").at;
+  knee = joint_glb(rig, [], "leg_joint_L_2").at;
+  moved = joint_glb(rig, lift, "leg_joint_L_2").at;
+  d = sub3(knee, hip);
+  assert(close(moved, add3(hip, vec3(d.x, d.z, -d.y))), "the knee turned a quarter about the hip: {moved.x} {moved.y} {moved.z}");
+}
+
+// Two turns of one joint are made in order: forward and back again is the rest pose.
+fn test_a_turn_and_its_reverse_cancel() {
+  rig = figure();
+  rest = pose_glb(rig, []);
+  x = vec3(1.0, 0.0, 0.0);
+  back = pose_glb(rig, [GlbTurn { joint: "arm_joint_R_2", axis: x, degrees: -70.0 },
+                        GlbTurn { joint: "arm_joint_R_2", axis: x, degrees: 70.0 }]);
+  for i in 0..370 {
+    assert(close(back.mesh.vertices[i].pos, rest.mesh.vertices[i].pos), "vertex {i} is back at rest");
+  }
+}
+
+// A turn the rig cannot make answers no figure and says why.
+fn test_a_turn_it_cannot_make_says_why() {
+  rig = figure();
+  a = pose_glb(rig, [GlbTurn { joint: "tail_joint", axis: vec3(1.0, 0.0, 0.0), degrees: 10.0 }]);
+  assert(a.why.ends_with("has no joint named tail_joint"), "an unknown joint: {a.why}");
+  assert(a.mesh.vertices.len() == 0, "and no figure");
+  b = pose_glb(rig, [GlbTurn { joint: "torso_joint_1", axis: vec3(0.0, 0.0, 0.0), degrees: 10.0 }]);
+  assert(b.why == "the turn of torso_joint_1 has no axis", "no axis: {b.why}");
+  c = joint_glb(rig, [], "nose");
+  assert(c.why.ends_with("has no joint named nose"), "an unknown joint has no place: {c.why}");
+  d = load_rig_glb("data/missing.glb");
+  assert(d.why == "data/missing.glb does not exist", "a missing file: {d.why}");
+  e = pose_glb(d, []);
+  assert(e.why == d.why, "a rig that did not read poses nothing: {e.why}");
+}
+
+// A file without a skin poses as load_glb reads it, vertex for vertex.
+fn test_a_file_without_a_skin_poses_as_read() {
+  rig = load_rig_glb("data/Box.glb");
+  assert(rig.why == "", "Box.glb reads as a rig: {rig.why}");
+  p = pose_glb(rig, []);
+  g = load_glb("data/Box.glb");
+  assert(p.mesh.vertices.len() == 24 && p.mesh.triangles.len() == 12, "24 and 12");
+  for i in 0..24 {
+    a = p.mesh.vertices[i];
+    b = g.mesh.vertices[i];
+    assert(a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.pos.z == b.pos.z, "corner {i} as load_glb's");
+    assert(a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z, "normal {i} as load_glb's");
+  }
+}

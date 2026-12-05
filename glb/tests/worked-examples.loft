@@ -263,6 +263,36 @@ fn test_one_mesh_to_draw() {
   assert(abs(od_head.z - od_top) < 0.000001, "and stands along +z after the turn: {od_head.z}");
 }
 
+// A rigged figure is posed by turning its joints.  Each turn's axis is a direction of the
+// scene (glTF's: +y up, the figure facing +z, its left at +x), so a forward bend is about
+// +x whatever turned above it; the joints under a turned one go with it.  `joint_glb`
+// says where a joint stands, to put the figure where it belongs.
+// @GLB-012 — a pose is turns about the joints, in the scene's axes
+fn test_posing_a_figure() {
+  pf_rig = glb::load_rig_glb("data/RiggedFigure.glb");
+  assert(pf_rig.why == "", "the figure reads as a rig: {pf_rig.why}");
+  pf_x = vec3(1.0, 0.0, 0.0);
+  // Seated: both thighs a quarter turn forward (-90° about +x takes -y to +z), both
+  // knees back down.
+  pf_sit = [GlbTurn { joint: "leg_joint_L_1", axis: pf_x, degrees: -90.0 },
+            GlbTurn { joint: "leg_joint_R_1", axis: pf_x, degrees: -90.0 },
+            GlbTurn { joint: "leg_joint_L_2", axis: pf_x, degrees: 90.0 },
+            GlbTurn { joint: "leg_joint_R_2", axis: pf_x, degrees: 90.0 }];
+  pf_seated = glb::pose_glb(pf_rig, pf_sit);
+  assert(pf_seated.why == "", "the pose is made: {pf_seated.why}");
+  pf_hip = glb::joint_glb(pf_rig, pf_sit, "leg_joint_L_1").at;
+  pf_knee = glb::joint_glb(pf_rig, pf_sit, "leg_joint_L_2").at;
+  pf_ankle = glb::joint_glb(pf_rig, pf_sit, "leg_joint_L_3").at;
+  // The thigh points forward (+z) near the hip's height, the shin hangs down from the knee
+  // (each within the lean the figure stands with: its knees a little ahead of its hips).
+  assert(pf_knee.z - pf_hip.z > 0.2 && abs(pf_knee.y - pf_hip.y) < 0.1, "the thigh is level and forward");
+  assert(pf_knee.y - pf_ankle.y > 0.2 && abs(pf_ankle.z - pf_knee.z) < 0.1, "the shin hangs down");
+  // A misspelt joint is no pose at all.
+  pf_bad = glb::pose_glb(pf_rig, [GlbTurn { joint: "leg_joint_L1", axis: pf_x, degrees: -90.0 }]);
+  assert(pf_bad.why.ends_with("has no joint named leg_joint_L1") && pf_bad.mesh.vertices.len() == 0,
+         "a misspelt joint says so: {pf_bad.why}");
+}
+
 fn main() {
   test_saving_a_mesh_and_checking_it();
   test_choosing_the_save_door();
@@ -270,5 +300,6 @@ fn main() {
   test_saving_an_empty_mesh();
   test_reading_a_file();
   test_one_mesh_to_draw();
+  test_posing_a_figure();
   println("glb worked examples passed");
 }
