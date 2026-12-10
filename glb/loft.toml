@@ -1,6 +1,6 @@
 [package]
 name    = "glb"
-version = "0.1.10"
+version = "0.1.11"
 loft    = ">=2026.12.0"   # the reader is tested from this release on
 repository  = "loft-libs-assets"
 description = "glTF 2.0 binary (.glb) reader and writer — exports Mesh / Scene as a glb file readable by Blender, three.js, gltf-validator, and reads a glb back into them.  Standalone (pure-loft, no GPU)."

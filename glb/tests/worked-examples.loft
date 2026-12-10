@@ -153,10 +153,10 @@ fn test_a_bad_index_reaches_the_file() {
    bi_f#read(4) as i32; bi_f#read(4) as i32; bi_f#read(4) as i32;
    bi_jlen = bi_f#read(4) as i32;
    bi_f#read(4) as i32;
-   bi_f#next = (20 + bi_jlen) as integer;
+   _ = bi_f.seek((20 + bi_jlen) as integer);
    assert(bi_f#read(4) as i32 == 108, "BIN chunk is the expected 108 bytes");
    bi_f#read(4) as i32;                              // chunk type 'BIN\0'
-   bi_f#next = (20 + bi_jlen + 8 + 36 + 36 + 24) as integer;   // past pos, norm, uv
+   _ = bi_f.seek((20 + bi_jlen + 8 + 36 + 36 + 24) as integer);   // past pos, norm, uv
    assert(bi_f#read(4) as i32 == 0, "index 0");
    assert(bi_f#read(4) as i32 == 1, "index 1");
    assert(bi_f#read(4) as i32 == 5, "and index 5, which no vertex answers to");
@@ -207,7 +207,7 @@ fn test_saving_an_empty_mesh() {
    sn_jlen = sn_f#read(4) as i32;
    assert(sn_jlen % 4 == 0, "the JSON chunk is padded to 4 bytes");
    sn_f#read(4) as i32;
-   sn_f#next = (20 + sn_jlen) as integer;
+   _ = sn_f.seek((20 + sn_jlen) as integer);
    assert(sn_f#read(4) as i32 == 0, "and the BIN chunk is empty");
   }
 
