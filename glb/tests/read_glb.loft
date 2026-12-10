@@ -423,6 +423,30 @@ fn test_roots_and_loops() {
   assert(r.why.find("is its own ancestor") != null && r.scene.nodes.len() == 0, "a loop: {r.why}");
 }
 
+// glTF's nodes form a forest: a node reached twice is refused, the scene left empty.  A
+// chain whose every node lists the next one twice has 2^11 paths to its last node at 12
+// nodes, and twice as many at each node more: a walk must not follow each path.
+fn test_shared_children() {
+  chain = "<'mesh':0,'children':[1,1]>";
+  for k in 1..11 { chain += ",<'children':[{k + 1},{k + 1}]>"; }
+  chain += ",<'name':'last'>";
+  write_shared("rt_shared.glb", chain, "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_shared.glb");
+  delete("rt_shared.glb");
+  assert(r.why.find("node 11 is reached twice") != null && r.scene.nodes.len() == 0, "a child listed twice: {r.why}");
+
+  write_shared("rt_two_parents.glb", "<'children':[1,2]>,<'children':[3]>,<'children':[3]>,<'mesh':0>",
+               "'scene':0,'scenes':[<'nodes':[0]>],");
+  r = load_scene_glb("rt_two_parents.glb");
+  delete("rt_two_parents.glb");
+  assert(r.why.find("node 3 is reached twice") != null && r.scene.nodes.len() == 0, "two parents of node 3: {r.why}");
+
+  write_shared("rt_two_roots.glb", "<'mesh':0>", "'scene':0,'scenes':[<'nodes':[0,0]>],");
+  r = load_scene_glb("rt_two_roots.glb");
+  delete("rt_two_roots.glb");
+  assert(r.why.find("node 0 is reached twice") != null && r.scene.nodes.len() == 0, "a root listed twice: {r.why}");
+}
+
 // A 16-bit index from 32768 up, in a mesh of 32769 vertices: vertex k at (k 0 1), the
 // indices 0 32768 1.
 fn test_wide_index() {
@@ -507,6 +531,26 @@ fn test_refusals() {
   r = load_scene_glb("rt_four.glb");
   delete("rt_four.glb");
   assert(r.why.find("accessor 0 reaches past") != null, "four corners in a view of three: {r.why}");
+
+  // An accessor 12 bytes BEFORE its view, which starts 12 bytes into the binary chunk: the
+  // three corners would come from the nine floats in front of them, (9 9 9) first.
+  before = js("<'asset':<'version':'2.0'>,'scene':0,'scenes':[<'nodes':[0]>],'nodes':[<'mesh':0>],"
+    + "'meshes':[<'primitives':[<'attributes':<'POSITION':0>>]>],"
+    + "'accessors':[<'bufferView':0,'byteOffset':-12,'componentType':5126,'count':3,'type':'VEC3'>],"
+    + "'bufferViews':[<'buffer':0,'byteOffset':12,'byteLength':36>],'buffers':[<'byteLength':48>]>");
+  write_glb("rt_before.glb", before, [9.0f, 9.0f, 9.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f]);
+  r = load_scene_glb("rt_before.glb");
+  delete("rt_before.glb");
+  assert(r.why.find("accessor 0 or its buffer view has a negative offset") != null && r.scene.meshes.len() == 0,
+         "an accessor before its view: {r.why}");
+
+  // A view that starts 16 bytes before the binary chunk, over the JSON chunk's end and the
+  // binary chunk's own header.
+  view_before = before.replace("\"byteOffset\":-12", "\"byteOffset\":0").replace("\"byteOffset\":12", "\"byteOffset\":-16");
+  write_glb("rt_view_before.glb", view_before, [9.0f, 9.0f, 9.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f]);
+  r = load_scene_glb("rt_view_before.glb");
+  delete("rt_view_before.glb");
+  assert(r.why.find("accessor 0 or its buffer view has a negative offset") != null, "a view before the binary chunk: {r.why}");
 
   write_shared("rt_matrix.glb", "<'matrix':[1,0,0,0,0,1,0,0,0,0,1,0],'mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
   r = load_scene_glb("rt_matrix.glb");
