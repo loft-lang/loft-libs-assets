@@ -20,6 +20,7 @@ fn byte_at(px: const vector<u8>, w: integer, x: integer, y: integer, c: integer)
   px[(y * w + x) * 4 + c]?
 }
 
+#test
 fn test_a_word_becomes_four_bytes_in_rgba_order() {
   // 0xAARRGGBB in, R G B A out — the order a texture page holds and the order a
   // decoded PNG arrives in.
@@ -30,6 +31,7 @@ fn test_a_word_becomes_four_bytes_in_rgba_order() {
   assert(got[7]? == 255, "an opaque black stays opaque");
 }
 
+#test
 fn test_two_tiles_share_one_page() {
   p = new_pack();
   blobs: hash<Blob[bl_key]> = [];
@@ -47,6 +49,7 @@ fn test_two_tiles_share_one_page() {
   assert(byte_at(px, 4, 2, 1, 2) == 200, "and b's second row is b's — the blit is row-major");
 }
 
+#test
 fn test_padding_puts_transparent_texels_between_cells() {
   p = new_pack();
   blobs: hash<Blob[bl_key]> = [];
@@ -60,6 +63,7 @@ fn test_padding_puts_transparent_texels_between_cells() {
   assert(byte_at(px, 5, 2, 0, 3) == 0, "the gutter column is transparent");
 }
 
+#test
 fn test_a_smaller_tile_keeps_its_own_rect() {
   p = new_pack();
   blobs: hash<Blob[bl_key]> = [];
@@ -76,6 +80,7 @@ fn test_a_smaller_tile_keeps_its_own_rect() {
   assert(byte_at(px, 4, 3, 0, 3) == 0, "and the rest of its cell stayed transparent");
 }
 
+#test
 fn test_the_grid_squares_itself_when_no_column_count_is_given() {
   // Three tiles: the smallest square-ish grid is 2 wide, so the third wraps.
   p = new_pack();
@@ -92,6 +97,7 @@ fn test_the_grid_squares_itself_when_no_column_count_is_given() {
   assert(byte_at(px, 4, 2, 2, 3) == 0, "the unused fourth cell stays transparent");
 }
 
+#test
 fn test_a_tile_that_lies_about_its_size_is_refused() {
   p = new_pack();
   blobs: hash<Blob[bl_key]> = [];
@@ -102,6 +108,7 @@ fn test_a_tile_that_lies_about_its_size_is_refused() {
   assert(page_grid(p, blobs, "atlas", "page/atlas", [], 1) == false, "so is an empty list");
 }
 
+#test
 fn test_a_proxy_is_derived_as_the_cell_lands() {
   p = new_pack();
   blobs: hash<Blob[bl_key]> = [];

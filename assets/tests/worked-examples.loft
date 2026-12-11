@@ -29,6 +29,7 @@ fn small_pack(p: Pack, blobs: &hash<Blob[bl_key]>) {
 // @PAK-001 — a pack is TWO files read two ways.  `pack_read` reads the metadata whole and
 // brings back a page's shape without one texel; the bytes come out of the other file one key
 // at a time, through `prefetch`.  A loader that looks for pixels in the metadata finds names.
+#test
 fn test_a_pack_is_two_files_read_two_ways() {
   base = base_for("halves");
   clean(base);
@@ -49,6 +50,7 @@ fn test_a_pack_is_two_files_read_two_ways() {
 // @PAK-002 — ask at a boundary, and a frame can assert zero.  `keys_near` answers each page
 // once however many instances share it; `prefetch` answers the round trips it paid, and skips
 // what is resident, so the second call answers 0.
+#test
 fn test_prefetch_answers_the_round_trips_it_paid() {
   base = base_for("boundary");
   clean(base);
@@ -69,6 +71,7 @@ fn test_prefetch_answers_the_round_trips_it_paid() {
 // @PAK-003 — an animation is a row of data, and a missing one answers EMPTY.  `anim_of` reads
 // the `"{def}/{action}/{facing}"` row; an action the definition lacks answers "" rather than a
 // plausible wrong sequence, so a game can tell "no such animation" from "this one".
+#test
 fn test_a_missing_animation_answers_empty() {
   p = new_pack();
   p.anims += [Anim { an_key: "goblin/walk/2", an_def: "goblin", an_action: "walk", an_facing: 2, an_seq: "goblin_walk_n" }];
