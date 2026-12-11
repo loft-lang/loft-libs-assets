@@ -35,6 +35,7 @@ use scene::*;
 // vertex, which leaves the triangle two-thirds emitted and shears every
 // float after it.
 // @MSH-001 — a vertex index is a bare integer, and a bad one shears the buffer
+#test
 fn test_building_a_triangle_by_index() {
   bi_m = mesh::mesh("wedge");
   bi_n = math::vec3(0.0, 0.0, 1.0);
@@ -89,6 +90,7 @@ fn indices_in_range(ir_m: const mesh::Mesh) -> boolean {
 // consumer by hand, and a buffer read at the wrong stride is a mesh that
 // draws, tumbling.
 // @MSH-002 — the stride is the contract, and the buffer expands triangles
+#test
 fn test_flattening_for_upload() {
   fu_cube = mesh::cube();
   assert(fu_cube.vertices.len() == 24 && fu_cube.triangles.len() == 12, "24 verts, 12 tris");
@@ -139,6 +141,7 @@ fn f_at(fa_buf: const vector<single>, fa_i: integer) -> float {
 // caller put in the vertex.  Get them opposite and the lighting is right
 // while the face is invisible under back-face culling.
 // @MSH-003 — winding and the stored normal are two independent claims
+#test
 fn test_which_way_a_face_points() {
   // `plane` passes its corners in reverse (v0, v3, v2, v1) precisely so
   // the winding agrees with the +y normal it stores.
@@ -188,6 +191,7 @@ fn geometric_normal_y(gn_m: const mesh::Mesh, gn_i: integer) -> float {
 // `m[3]`, `m[7]`, `m[11]` — a matrix copied in from a row-major source
 // transposes silently.
 // @MSH-004 — the right-hand matrix is applied first, and the layout is column-major
+#test
 fn test_composing_a_transform() {
   ct_move = math::mat4_translate(10.0, 0.0, 0.0);
   ct_spin = math::mat4_rotate_y(1.5707963267948966);        // a quarter turn
@@ -229,6 +233,7 @@ fn about(ab_a: float, ab_b: float) -> boolean {
 // So a camera whose eye equals its target builds a matrix that collapses
 // the whole world onto the origin, and the first sign is a black frame.
 // @MSH-005 — a degenerate input answers zero, never an error
+#test
 fn test_a_degenerate_camera() {
   di_zero = math::normalize3(math::vec3(0.0, 0.0, 0.0));
   assert(math::length3(di_zero) == 0.0, "normalizing nothing yields nothing");

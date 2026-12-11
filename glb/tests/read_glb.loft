@@ -30,6 +30,7 @@ fn faces_out(m: const Mesh) -> boolean {
 
 // Box.glb: one node with a matrix (+y up turned to +z up) over a child drawing a
 // 1 m cube in "Red".
+#test
 fn test_box_scene() {
   r = load_scene_glb("data/Box.glb");
   assert(r.why == "", "Box.glb reads: {r.why}");
@@ -64,6 +65,7 @@ fn test_box_scene() {
 
 // Box.glb as one mesh: the parent's matrix moves (x, y, z) to (x, z, -y), and
 // turns each normal alike.
+#test
 fn test_box_baked() {
   sr = load_scene_glb("data/Box.glb");
   g = load_glb("data/Box.glb");
@@ -83,6 +85,7 @@ fn test_box_baked() {
 
 // BoxVertexColors.glb: a cube from 0 to 1 with no material, so the primitive gets
 // glTF's default material; the vertex colours are left out.
+#test
 fn test_box_without_material() {
   r = load_scene_glb("data/BoxVertexColors.glb");
   assert(r.why == "", "BoxVertexColors.glb reads: {r.why}");
@@ -109,6 +112,7 @@ fn test_box_without_material() {
 
 // RiggedFigure.glb: a human figure 1.45 m tall, its skin left out, read in its bind
 // pose.  The mesh stands along +z; its parent "Z_UP" turns +z to +y.
+#test
 fn test_rigged_figure() {
   r = load_scene_glb("data/RiggedFigure.glb");
   assert(r.why == "", "RiggedFigure.glb reads: {r.why}");
@@ -140,6 +144,7 @@ fn test_rigged_figure() {
 
 // What save_scene_glb writes, load_scene_glb reads back: each mesh's corners as the
 // 32-bit floats the file holds, its triangles, its material and its node's matrix.
+#test
 fn test_round_trip() {
   sc = scene("trip");
   a = cube();
@@ -194,6 +199,7 @@ fn test_round_trip() {
 
 // A node that mirrors, baked: its triangles' corners are swapped so they still face
 // the way their turned normals do.
+#test
 fn test_mirror_baked() {
   sc = scene("mirror");
   im = sc.add_mesh(cube());
@@ -269,6 +275,7 @@ fn flat_up(m: const Mesh) -> boolean {
 // A primitive without normals gets flat ones, each triangle facing its own way with
 // its own corners; one without indices takes its vertices in order; a strip and a
 // fan become triangles that keep the winding; points and lines draw nothing.
+#test
 fn test_primitive_shapes() {
   quad: vector<single> = [0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f];
   write_glb("rt_tri.glb", one_mesh_json("{{\"attributes\":{{\"POSITION\":0}}}}", 9), quad[0..9]);
@@ -355,6 +362,7 @@ fn write_shared(path: text, nodes: text, scenes: text) {
 
 // Interleaved attributes are read by their stride and offset; 8-bit and 32-bit indices
 // alike; normalized 8-bit texture coordinates as their fraction of 255.
+#test
 fn test_accessor_forms() {
   write_shared("rt_forms.glb", "<'mesh':0>", "'scene':0,'scenes':[<'nodes':[0]>],");
   r = load_scene_glb("rt_forms.glb");
@@ -387,6 +395,7 @@ fn test_accessor_forms() {
 
 // A node's translation, rotation and scale are T · R · S, a child's world transform
 // is its parent's times its own, and a mesh two nodes draw is read once.
+#test
 fn test_node_tree() {
   h = 0.7071067811865476;
   write_shared("rt_tree.glb",
@@ -411,6 +420,7 @@ fn test_node_tree() {
 
 // With no scene, every node no other node holds is a root; children that loop back
 // are refused rather than walked for ever.
+#test
 fn test_roots_and_loops() {
   write_shared("rt_noscene.glb", "<'children':[1]>,<'mesh':0>", "");
   r = load_scene_glb("rt_noscene.glb");
@@ -426,6 +436,7 @@ fn test_roots_and_loops() {
 // glTF's nodes form a forest: a node reached twice is refused, the scene left empty.  A
 // chain whose every node lists the next one twice has 2^11 paths to its last node at 12
 // nodes, and twice as many at each node more: a walk must not follow each path.
+#test
 fn test_shared_children() {
   chain = "<'mesh':0,'children':[1,1]>";
   for k in 1..11 { chain += ",<'children':[{k + 1},{k + 1}]>"; }
@@ -449,6 +460,7 @@ fn test_shared_children() {
 
 // A 16-bit index from 32768 up, in a mesh of 32769 vertices: vertex k at (k 0 1), the
 // indices 0 32768 1.
+#test
 fn test_wide_index() {
   n = 32769;
   corners: vector<single> = [];
@@ -468,6 +480,7 @@ fn test_wide_index() {
 }
 
 // A file that is not what it should be is named, and the scene left empty.
+#test
 fn test_refusals() {
   r = load_scene_glb("data/no-such.glb");
   assert(r.why.find("does not exist") != null && r.scene.meshes.len() == 0, "a missing file: {r.why}");

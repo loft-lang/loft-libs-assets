@@ -6,6 +6,7 @@
 use mesh3d::*;
 use glb::*;
 
+#test
 fn test_directional_light_exports() {
   dls = scene::scene("lit");
   dls.add_mesh(mesh::cube());
@@ -15,6 +16,7 @@ fn test_directional_light_exports() {
   delete("test_dir_light.glb");
 }
 
+#test
 fn test_point_light_exports() {
   pls = scene::scene("plit");
   pls.add_mesh(mesh::cube());
@@ -26,6 +28,7 @@ fn test_point_light_exports() {
 
 // A spot light carries the `spot` object KHR_lights_punctual requires for that type (the spec's
 // default cone, as `Light` has none), and its node both its place and its direction.
+#test
 fn test_spot_light_exports_valid_gltf() {
   sps = scene::scene("spotlit");
   sps.add_mesh(mesh::cube());

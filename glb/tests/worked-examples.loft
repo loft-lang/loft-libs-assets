@@ -53,6 +53,7 @@ fn glb_json_of(gj_path: text) -> text {
 // the call is a statement.  So a save is not something a program can
 // check; it is something a program has to go and LOOK at afterwards.
 // @GLB-001 — the save has no return value, so the file is the only evidence
+#test
 fn test_saving_a_mesh_and_checking_it() {
   sm_m = one_triangle("wedge");
   sm_m.add_triangle(0, 1, 2);
@@ -87,6 +88,7 @@ fn test_saving_a_mesh_and_checking_it() {
 // time arrives grey, at the origin, unlit, and nothing reports the loss.
 // `save_scene_glb` is the door that carries them.
 // @GLB-002 — the mesh door drops everything that is not geometry
+#test
 fn test_choosing_the_save_door() {
   cd_m = one_triangle("solo");
   cd_m.add_triangle(0, 1, 2);
@@ -135,6 +137,7 @@ fn test_choosing_the_save_door() {
 // comes out structurally perfect and semantically invalid, an index of 5
 // against an accessor that declares 3 vertices.
 // @GLB-003 — an out-of-range index is written straight into the file
+#test
 fn test_a_bad_index_reaches_the_file() {
   bi_m = one_triangle("bad");
   bi_m.add_triangle(0, 1, 5);           // there is no vertex 5
@@ -192,6 +195,7 @@ fn exportable(ex_m: const Mesh) -> boolean {
 // declares have `"count":0`, which glTF 2.0 forbids.  The save reports
 // success the only way it can: by not saying anything.
 // @GLB-004 — an empty mesh writes a valid container around an invalid glTF
+#test
 fn test_saving_an_empty_mesh() {
   sn_m = mesh::mesh("nothing");         // no vertices, no triangles
   glb::save_glb(sn_m, "wex_glb_f.glb");
@@ -229,6 +233,7 @@ fn test_saving_an_empty_mesh() {
 // first fault — and whose scene is EMPTY then, not half-read.  Check `why` first; an
 // empty scene is not an error by itself (a file may hold only lines and points).
 // @GLB-010 — check `why` before the scene: a refused file leaves it empty
+#test
 fn test_reading_a_file() {
   rf = glb::load_scene_glb("data/Box.glb");
   assert(rf.why == "", "a sample model reads: {rf.why}");
@@ -248,6 +253,7 @@ fn test_reading_a_file() {
 // does), and the baked mesh has that turn in it.  A skinned figure arrives in the pose
 // it was modelled in (its bind pose): the skin is not read, so nothing moves.
 // @GLB-011 — the baked mesh is in glTF's axes, a figure in its bind pose
+#test
 fn test_one_mesh_to_draw() {
   od = glb::load_glb("data/RiggedFigure.glb");
   assert(od.why == "", "the figure reads: {od.why}");
@@ -268,6 +274,7 @@ fn test_one_mesh_to_draw() {
 // +x whatever turned above it; the joints under a turned one go with it.  `joint_glb`
 // says where a joint stands, to put the figure where it belongs.
 // @GLB-012 — a pose is turns about the joints, in the scene's axes
+#test
 fn test_posing_a_figure() {
   pf_rig = glb::load_rig_glb("data/RiggedFigure.glb");
   assert(pf_rig.why == "", "the figure reads as a rig: {pf_rig.why}");

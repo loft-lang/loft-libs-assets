@@ -19,6 +19,7 @@ fn figure() -> GlbRig {
 
 // With no turns, the rig is the figure `load_glb` reads: the same vertices, in the same
 // order, each where the file's positions and its `Z_UP` node put it.
+#test
 fn test_the_rest_pose_is_the_figure_as_read() {
   rig = figure();
   assert(rig.why == "", "RiggedFigure.glb reads as a rig: {rig.why}");
@@ -39,6 +40,7 @@ fn test_the_rest_pose_is_the_figure_as_read() {
 }
 
 // The root joint's place is its translation (0, -1.4e-7, 0.686) under `Z_UP`: (x, z, -y).
+#test
 fn test_a_joint_stands_where_the_file_puts_it() {
   rig = figure();
   j = joint_glb(rig, [], "torso_joint_1");
@@ -48,6 +50,7 @@ fn test_a_joint_stands_where_the_file_puts_it() {
 
 // Turning the root joint turns everything under it, so every vertex turns about the
 // joint as one body: 90° about +y takes (x, y, z) from the joint to (z, y, -x).
+#test
 fn test_a_turn_of_the_root_joint_turns_the_whole_figure() {
   rig = figure();
   rest = pose_glb(rig, []);
@@ -69,6 +72,7 @@ fn test_a_turn_of_the_root_joint_turns_the_whole_figure() {
 // (x below -0.03 under the hips) stay exactly where they were, and the left foot comes
 // up in front.  The knee goes where a quarter turn about the hip takes it: about +x by
 // -90°, (y, z) from the hip to (z, -y).
+#test
 fn test_a_hip_turned_forward_moves_its_leg_only() {
   rig = figure();
   rest = pose_glb(rig, []);
@@ -97,6 +101,7 @@ fn test_a_hip_turned_forward_moves_its_leg_only() {
 }
 
 // Two turns of one joint are made in order: forward and back again is the rest pose.
+#test
 fn test_a_turn_and_its_reverse_cancel() {
   rig = figure();
   rest = pose_glb(rig, []);
@@ -109,6 +114,7 @@ fn test_a_turn_and_its_reverse_cancel() {
 }
 
 // A turn the rig cannot make answers no figure and says why.
+#test
 fn test_a_turn_it_cannot_make_says_why() {
   rig = figure();
   a = pose_glb(rig, [GlbTurn { joint: "tail_joint", axis: vec3(1.0, 0.0, 0.0), degrees: 10.0 }]);
@@ -125,6 +131,7 @@ fn test_a_turn_it_cannot_make_says_why() {
 }
 
 // A file without a skin poses as load_glb reads it, vertex for vertex.
+#test
 fn test_a_file_without_a_skin_poses_as_read() {
   rig = load_rig_glb("data/Box.glb");
   assert(rig.why == "", "Box.glb reads as a rig: {rig.why}");
