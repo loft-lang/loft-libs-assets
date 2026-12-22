@@ -395,7 +395,7 @@ fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, ni:
     }
     name = nd.field("name").as_text() ?? "node{ni}";
     for k in ms.first[mi]..ms.end[mi] {
-      kname = if ms.end[mi] - ms.first[mi] > 1 { "{name}.{k - ms.first[mi]}" } else { name };
+      kname = if ms.end[mi]! - ms.first[mi]! > 1 { "{name}.{k - ms.first[mi]}" } else { name };
       sc.add_node(node_at(kname, k, ms.mats[k], world));
     }
   }
@@ -723,7 +723,7 @@ pub fn load_rig_glb(path: text) -> GlbRig {
     kids = nodes.item(ni).field("children");
     for c in 0..kids.len() ?? 0 {
       ci = glb_int(kids.item(c), -1);
-      if ci < 0 || ci >= nn || ci == ni || rig.nodes[ci].parent >= 0 {
+      if ci < 0 || ci >= nn || ci == ni || rig.nodes[ci]!.parent >= 0 {
         return glb_no_rig(path, "{path}: node {ni} holds node {ci}, which does not exist or has a parent already");
       }
       rig.nodes[ci].parent = ni;
@@ -738,7 +738,7 @@ pub fn load_rig_glb(path: text) -> GlbRig {
     rn = sn.field("nodes");
     for k in 0..rn.len() ?? 0 {
       r = glb_int(rn.item(k), -1);
-      if r < 0 || r >= nn || rig.nodes[r].parent >= 0 {
+      if r < 0 || r >= nn || rig.nodes[r]!.parent >= 0 {
         return glb_no_rig(path, "{path}: the scene starts at node {r}, which does not exist or has a parent");
       }
       stack += [r];
