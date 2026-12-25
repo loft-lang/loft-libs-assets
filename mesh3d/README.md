@@ -52,4 +52,4 @@ pulling in `graphics`'s OpenGL stack.
 
 Extracted from the loft monorepo's `lib/graphics/src/{math,mesh,scene}.loft`
 (via the registry-shipped graphics 0.1.0) on 2026-05-31 as part of
-[@PLAN12 W.0b](https://github.com/jjstwerff/loft/blob/main/doc/claude/LAVITION.md).
+[@PLAN12 W.0b](https://github.com/loft-lang/loft/blob/main/doc/claude/LAVITION.md).
