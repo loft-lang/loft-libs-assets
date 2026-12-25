@@ -40,10 +40,11 @@ struct GlbIn {
   why: text
 }
 
-// An integer of the JSON, or `dflt` when the value is absent or not a number.
+// An integer of the JSON, or `dflt` when the value is absent or not a number.  A number no
+// integer holds is -1, which no count, offset or index of a file is.
 fn glb_int(v: const JsonValue, dflt: integer) -> integer {
   k = v.kind();
-  if k == "JInteger" || k == "JNumber" { v.as_long() as integer ?? dflt } else { dflt }
+  if k == "JInteger" || k == "JNumber" { (v.as_long() as integer?) ?? -1 } else { dflt }
 }
 
 // A number of the JSON, or `dflt` when the value is absent or not a number.
@@ -116,14 +117,22 @@ fn glb_span(rd: GlbIn, doc: const JsonValue, ai: integer, want: integer) -> GlbS
     rd.why = "accessor {ai} or its buffer view has a negative offset or length";
     return none;
   }
+  past = "accessor {ai} reaches past its buffer view or the file's binary chunk";
+  // Compared by what is left, never by a sum or a product of the file's own numbers: those
+  // can be too large for an integer.
+  if view_len > rd.blen || view_at > rd.blen - view_len || acc_at > view_len {
+    rd.why = past;
+    return none;
+  }
   start = view_at + acc_at;
-  span = if count == 0 { 0 } else { (count - 1) * stride + nc * cs };
   if stride < nc * cs || start % cs != 0 || stride % cs != 0 {
     rd.why = "accessor {ai} is not aligned to its components";
     return none;
   }
-  if start + span > view_at + view_len || view_at + view_len > rd.blen {
-    rd.why = "accessor {ai} reaches past its buffer view or the file's binary chunk";
+  // The bytes left after the first element hold the others, `stride` apart.
+  left = view_len - acc_at - nc * cs;
+  if count > 0 && (left < 0 || count - 1 > (left / stride)?) {
+    rd.why = past;
     return none;
   }
   GlbSpan { start: start, stride: stride, count: count, ctype: ct,
@@ -360,33 +369,70 @@ struct GlbMeshes {
   mats: vector<integer>
 }
 
-// Node `ni` and the nodes under it, each drawing node added to `sc` with its world
-// transform: `parent`'s times its own.  `seen` holds, for each node, 0 before the walk
+// A step `glb_walk` has still to take: into node `node`, whose parent's transform is
+// `worlds[up]`, or, when `leave`, out of it, the nodes under it all walked.
+struct GlbStep {
+  node: integer,
+  up: integer,
+  leave: boolean
+}
+
+// A walk of the node tree: the steps still to take, the last one next; the world transforms
+// they start from; and `seen`, which holds, for each node, 0 before the walk
 // reaches it, 1 while the nodes under it are walked and 2 after.  glTF's nodes form a
 // forest, so each node is reached once: a node reached again is refused, as its own
 // ancestor (children that loop back) or as a node with a second parent (shared children,
 // which a walk without this would follow once per path: twice as often for each level).
-fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, ni: integer, parent: const Mat4, seen: vector<integer>) {
-  nodes = doc.field("nodes");
-  nd = nodes.item(ni);
-  if nd.kind() != "JObject" || ni < 0 || ni >= seen.len() {
+// The steps are a vector, not calls, so a chain of nodes may be as long as the file.
+struct GlbWalk {
+  steps: vector<GlbStep>,
+  worlds: vector<Mat4>,
+  seen: vector<integer>
+}
+
+// Root node `root` and the nodes under it, each drawing node added to `sc` with its world
+// transform: its parent's times its own.
+fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk: GlbWalk, root: integer) {
+  wk.worlds = [mat4_identity()];
+  wk.steps = [GlbStep { node: root, up: 0, leave: false }];
+  #ends "every step enters a node not seen before, leaves one, or stops the walk"
+  while wk.steps.len() > 0 {
+    st = wk.steps[wk.steps.len() - 1];
+    wk.steps.remove(wk.steps.len() - 1);
+    if st.leave {
+      wk.seen[st.node] = 2;
+    } else {
+      glb_enter(rd, doc, sc, ms, wk, st.node, st.up);
+      if rd.why != "" {
+        return;
+      }
+    }
+  }
+}
+
+// Node `ni`, whose parent's transform is `wk.worlds[up]`, entered: checked, added to `sc` when
+// it draws, and the steps out of it and into each node under it, the first one next, added
+// to `wk`.
+fn glb_enter(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk: GlbWalk, ni: integer, up: integer) {
+  nd = doc.field("nodes").item(ni);
+  if nd.kind() != "JObject" || ni < 0 || ni >= wk.seen.len() {
     rd.why = "node {ni} does not exist";
     return;
   }
-  if seen[ni]! == 1 {
+  if wk.seen[ni]! == 1 {
     rd.why = "node {ni} is its own ancestor";
     return;
   }
-  if seen[ni]! == 2 {
+  if wk.seen[ni]! == 2 {
     rd.why = "node {ni} is reached twice, so it has a second parent or is a second root";
     return;
   }
-  seen[ni] = 1;
+  wk.seen[ni] = 1;
   if nd.has_field("matrix") && (nd.field("matrix").len() ?? 0) != 16 {
     rd.why = "node {ni} has a matrix that is not 16 numbers";
     return;
   }
-  world = mat4_mul(parent, glb_node_matrix(nd));
+  world = mat4_mul(wk.worlds[up]!, glb_node_matrix(nd));
   mi = glb_int(nd.field("mesh"), -1);
   if mi >= 0 {
     if mi >= ms.first.len() {
@@ -399,14 +445,16 @@ fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, ni:
       sc.add_node(node_at(kname, k, ms.mats[k], world));
     }
   }
+  wk.steps += [GlbStep { node: ni, up: up, leave: true }];
   kids = nd.field("children");
-  for c in 0..kids.len() ?? 0 {
-    glb_walk(rd, doc, sc, ms, glb_int(kids.item(c), -1), world, seen);
-    if rd.why != "" {
-      return;
-    }
+  c = (kids.len() ?? 0) - 1;
+  if c >= 0 {
+    wk.worlds += [world];
   }
-  seen[ni] = 2;
+  while c >= 0 {
+    wk.steps += [GlbStep { node: glb_int(kids.item(c), -1), up: wk.worlds.len() - 1, leave: false }];
+    c -= 1;
+  }
 }
 
 // The glb file `f` (at `path`) opened: its header checked, its JSON chunk parsed and its BIN
@@ -546,9 +594,9 @@ pub fn load_scene_glb(path: text) -> GlbScene {
     }
     roots = [for k in 0..held.len() if !held[k] { k }];
   }
-  seen = [for _ in 0..doc.field("nodes").len() ?? 0 { 0 }];
+  wk = GlbWalk { steps: [], worlds: [], seen: [for _ in 0..doc.field("nodes").len() ?? 0 { 0 }] };
   for r in roots {
-    glb_walk(rd, doc, sc, ms, r, mat4_identity(), seen);
+    glb_walk(rd, doc, sc, ms, wk, r);
     if rd.why != "" {
       return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
     }
@@ -736,11 +784,16 @@ pub fn load_rig_glb(path: text) -> GlbRig {
   sn = doc.field("scenes").item(glb_int(doc.field("scene"), 0));
   if sn.kind() == "JObject" {
     rn = sn.field("nodes");
+    rooted = [for _ in 0..nn { false }];
     for k in 0..rn.len() ?? 0 {
       r = glb_int(rn.item(k), -1);
       if r < 0 || r >= nn || rig.nodes[r]!.parent >= 0 {
         return glb_no_rig(path, "{path}: the scene starts at node {r}, which does not exist or has a parent");
       }
+      if rooted[r]! {
+        return glb_no_rig(path, "{path}: the scene starts at node {r} twice");
+      }
+      rooted[r] = true;
       stack += [r];
     }
   } else {
