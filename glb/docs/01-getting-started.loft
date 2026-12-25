@@ -8,9 +8,11 @@
 // triangles, PBR materials, node transforms and punctual lights.
 //
 // It also reads a `.glb` file — its own, or one a modelling tool wrote — into the same types:
-// the meshes, the materials, and each node at its world transform.  It does not draw anything
-// or convert other formats; it writes no cameras, and reads no skins, animations, cameras,
-// lights or textures. The types are `mesh3d`'s; drawing them is `graphics`' job.
+// the meshes, the materials, and each node at its world transform.  A skinned figure is read
+// by `load_rig_glb` and posed by `pose_glb`; `load_glb` and `load_scene_glb` read no skins.
+// It does not draw anything or convert other formats; it writes no cameras, and reads no
+// animations, cameras, lights or textures. The types are `mesh3d`'s; drawing them is
+// `graphics`' job.
 use mesh3d::*;
 use glb::*;
 
