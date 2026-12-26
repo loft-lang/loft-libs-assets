@@ -310,3 +310,24 @@ fn main() {
   test_posing_a_figure();
   println("glb worked examples passed");
 }
+
+// Primitives made of the same data arrive as ONE mesh, drawn by a node for each: changing the
+// mesh changes it everywhere it is drawn.  To change one of them, give its node a copy.
+// @GLB-013 — a mesh several nodes draw is one mesh: copy it before changing it for one of them
+#test
+fn test_changing_a_shared_mesh() {
+  sm = mesh3d::scene("pair");
+  sm_cube = sm.add_mesh(mesh3d::cube());
+  sm_mat = sm.add_material(mesh3d::material("plain"));
+  sm.add_node(mesh3d::node_at("left", sm_cube, sm_mat, mat4_translate(-2.0, 0.0, 0.0)));
+  sm.add_node(mesh3d::node_at("right", sm_cube, sm_mat, mat4_translate(2.0, 0.0, 0.0)));
+  glb::save_scene_glb(sm, "ex_shared.glb");
+  rd = glb::load_scene_glb("ex_shared.glb");
+  delete("ex_shared.glb");
+  assert(rd.why == "" && rd.scene.meshes.len() == 1, "one mesh, two nodes: {rd.why}");
+  rd.scene.meshes += [rd.scene.meshes[0]!];
+  rd.scene.meshes[1].vertices[0].pos.y = 9.0;
+  rd.scene.nodes[1].mesh_idx = 1;
+  assert(rd.scene.meshes[0].vertices[0].pos.y != 9.0 && rd.scene.meshes[1].vertices[0].pos.y == 9.0,
+         "the right one changed, the left one did not");
+}

@@ -101,6 +101,9 @@ fn a_scene_carries_what_a_mesh_cannot() {
 // node of the file that draws a mesh becomes a scene node at its WORLD transform, its parents'
 // matrices multiplied in. `load_glb(path)` bakes all of it into one mesh, for a model a game
 // draws whole. Both stay in glTF's axes, +y up.
+// A mesh the file draws several times is one mesh of the scene, so changing it changes it
+// everywhere. Each reader stops, with `why`, at a file that needs more than `max_vertices`, its
+// last argument: give a higher one for a large model.
 
 fn reading_a_file_back() {
   sc = scene("shelf");
@@ -125,4 +128,4 @@ fn reading_a_file_back() {
 // - `README.md` — the contracts a signature does not carry, each linked to its test.
 // - `tests/worked-examples.loft` — `@GLB-001` … `@GLB-004`, including the out-of-range index
 //   and the empty mesh that both write a well-formed container around an invalid glTF, and
-//   `@GLB-010` / `@GLB-011` for reading.
+//   `@GLB-010` … `@GLB-013` for reading.

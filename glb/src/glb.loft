@@ -270,20 +270,59 @@ fn glb_light_node_json(lt: Light, li: integer) -> text {
   result
 }
 
+// A mesh of the file: one of the scene's meshes in one material.
+struct GlbDraw {
+  mesh: integer,
+  mat: integer
+}
+
+// A mesh of the file made for a second or later material, by the mesh and the material.
+struct GlbExtra {
+  key: text,
+  at: integer
+}
+
+// The file's meshes for `sc`.  In glTF the material lives on the mesh, not on the node, so a
+// mesh that nodes draw in several materials is several meshes of the file, all of them on the
+// same data.  The scene's meshes come first, each at its own number and in the material of the
+// first node that draws it (material 0 for one no node draws); the others follow.  `uses` gets
+// the file mesh of each node.
+fn glb_draws(sc: Scene, uses: vector<integer>) -> vector<GlbDraw> {
+  result = [for mi in 0..len(sc.meshes) { GlbDraw { mesh: mi, mat: -1 } }];
+  extra: hash<GlbExtra[key]> = [];
+  for nd in sc.nodes {
+    at = nd.mesh_idx;
+    if at >= 0 && at < len(sc.meshes) {
+      if result[at]!.mat == -1 {
+        result[at].mat = nd.material_idx;
+      } else if result[at]!.mat != nd.material_idx {
+        key = "{nd.mesh_idx}/{nd.material_idx}";
+        seen = extra[key];
+        if seen == null {
+          at = len(result);
+          result += [GlbDraw { mesh: nd.mesh_idx, mat: nd.material_idx }];
+          extra += [GlbExtra { key: key, at: at }];
+        } else {
+          at = seen!.at;
+        }
+      }
+    }
+    uses += [at];
+  }
+  for d in result {
+    if d.mat == -1 { d.mat = 0; }
+  }
+  result
+}
+
 // Build the full glTF JSON for a Scene.
 // BIN layout: for each mesh in order — pos, norm, uv, idx (no padding between meshes).
 // accessor base = mesh_idx * 4; bufferView base = mesh_idx * 4.
 fn glb_scene_json(sc: Scene, bin_offset: vector<integer>) -> text {
   sn = sc.name;
 
-  // Build per-mesh material index: in glTF 2.0, material lives on the mesh
-  // primitive rather than on the node.
-  mesh_mat = [for _ in 0..len(sc.meshes) { 0 }];
-  for nd in sc.nodes {
-    if nd.mesh_idx >= 0 && nd.mesh_idx < len(mesh_mat) {
-      mesh_mat[nd.mesh_idx] = nd.material_idx;
-    }
-  }
+  uses: vector<integer> = [];
+  draws = glb_draws(sc, uses);
 
   n_lights = sc.lights.len();
   n_nodes = sc.nodes.len();
@@ -332,7 +371,7 @@ fn glb_scene_json(sc: Scene, bin_offset: vector<integer>) -> text {
   ni = 0;
   for nd in sc.nodes {
     if ni > 0 { result += ","; }
-    mid = nd.mesh_idx;
+    mid = uses[ni]!;
     ndname = nd.name;
     if glb_is_identity_mat4(nd.transform) {
       result += "{{\"name\":\"{ndname}\",\"mesh\":{mid}}}";
@@ -355,14 +394,14 @@ fn glb_scene_json(sc: Scene, bin_offset: vector<integer>) -> text {
   // --- meshes: material reference lives on the primitive ---
   result += "\"meshes\":[";
   mi = 0;
-  for me in sc.meshes {
+  for dr in draws {
     if mi > 0 { result += ","; }
-    mename = me.name;
-    acc_pos  = mi * 4;
-    acc_norm = mi * 4 + 1;
-    acc_uv   = mi * 4 + 2;
-    acc_idx  = mi * 4 + 3;
-    mat_idx  = mesh_mat[mi] ?? 0;
+    mename = sc.meshes[dr.mesh]!.name;
+    acc_pos  = dr.mesh * 4;
+    acc_norm = dr.mesh * 4 + 1;
+    acc_uv   = dr.mesh * 4 + 2;
+    acc_idx  = dr.mesh * 4 + 3;
+    mat_idx  = dr.mat;
     result += "{{\"name\":\"{mename}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{acc_pos},\"NORMAL\":{acc_norm},\"TEXCOORD_0\":{acc_uv}}},\"indices\":{acc_idx},\"material\":{mat_idx}}}]}}";
     mi = mi + 1;
   }
