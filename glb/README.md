@@ -21,18 +21,19 @@ whether this package or a modelling tool wrote it.
 - `save_scene_glb(sc: mesh3d::Scene, path: text)` — write a full
   scene (multiple meshes, materials, node transforms, lights) as a
   GLB.  A scene's cameras are not written.
-- `load_scene_glb(path: text) -> GlbScene` — read a GLB into a `Scene`:
-  its meshes, its materials, and one node for each primitive a node of
-  the file draws, at that node's world transform.  `why` is `""` when
+- `load_scene_glb(path: text, max_vertices = 4194304) -> GlbScene` — read a
+  GLB into a `Scene`: its meshes, its materials, and one node for each
+  primitive a node of the file draws, at that node's world transform.
+  Primitives made of the same data are one mesh, whichever materials draw it.  `why` is `""` when
   the file was read; otherwise it names the first fault, and the scene
   is empty.
-- `load_glb(path: text) -> GlbMesh` — the same file baked into one
+- `load_glb(path: text, max_vertices = 4194304) -> GlbMesh` — the same file baked into one
   `Mesh`: every drawn primitive at its world transform, for a model a
   program draws whole.
-- `load_rig_glb(path: text) -> GlbRig` — a skinned figure, its node
+- `load_rig_glb(path: text, max_vertices = 4194304) -> GlbRig` — a skinned figure, its node
   tree kept: each node's own transform, each skin's joints and inverse
   bind matrices, and each vertex's four joints and weights.
-- `pose_glb(rig, turns: vector<GlbTurn>) -> GlbMesh` — the figure with
+- `pose_glb(rig, turns: vector<GlbTurn>, max_vertices = 4194304) -> GlbMesh` — the figure with
   its joints turned, as one `Mesh` like `load_glb`'s.  A `GlbTurn` names
   a joint, an axis in the scene's axes and degrees, turned by the
   right-hand rule about the joint's place in the pose; the joints under
@@ -56,7 +57,17 @@ Left out: points and lines, animations (a pose is the turns a program
 gives), morph targets, textures, vertex colours, cameras and lights.  Refused, with
 `why` set: an external buffer (a `uri`), a sparse accessor, and any
 accessor, view or index that reaches past what holds it.  Both stay in
-glTF's axes, +y up.  A guide: [docs/01-getting-started.loft](docs/01-getting-started.loft).
+glTF's axes, +y up.
+
+**How much a reader keeps** is its last argument, `max_vertices`.  A file that
+needs more is not read: the answer is empty and `why` names the need, the
+limit and the argument.  Give a higher one for a large model of your own
+(`load_scene_glb(path, max_vertices: 20000000)`), a lower one for files you do
+not know.  Counted are the vertices kept — a shared mesh once in a scene, once
+for each place it is drawn in `load_glb` and `pose_glb` — half of each
+triangle where a mesh has more than two to a vertex, and a scene's nodes.
+
+A guide: [docs/01-getting-started.loft](docs/01-getting-started.loft).
 
 ## The contracts a signature does not carry
 
@@ -72,7 +83,8 @@ will accept.  The two readers answer a value even for a file they cannot read: t
 | **`save_glb` writes one mesh and nothing else** — no material, no node transform, no camera, no light.  `save_scene_glb` is the door that carries them.  (Node transforms are compared to the identity by *exact* float equality, so a full-turn rotation still emits a `matrix`.) | [`@GLB-002`](tests/worked-examples.loft) |
 | **A triangle index is copied into the file unchecked.**  The same out-of-range index that `mesh3d`'s `mesh_to_floats` silently skips is written verbatim here, so one defect fails two ways: a sheared GL buffer, or a structurally perfect GLB whose index 5 stands against an accessor declaring 3 vertices. | [`@GLB-003`](tests/worked-examples.loft) |
 | **An empty mesh writes a valid container around an invalid glTF** — right magic, right chunk headers, matching total length, and accessors declaring `"count":0`, which glTF 2.0 forbids.  Validate before saving; nothing downstream will. | [`@GLB-004`](tests/worked-examples.loft) |
-| **A read answers even when it fails:** check `why` before the scene.  A missing file, a cut-off file and an index past its vertices all answer an empty scene with `why` naming the path and the first fault; nothing is half-read.  A scene's node carries its WORLD transform, so the file's tree is gone and an instanced mesh appears once per node. | [`@GLB-010`](tests/worked-examples.loft) |
+| **A read answers even when it fails:** check `why` before the scene.  A missing file, a cut-off file and an index past its vertices all answer an empty scene with `why` naming the path and the first fault; nothing is half-read.  A scene's node carries its WORLD transform, so the file's tree is gone and an instanced mesh has one node for each place it stands. | [`@GLB-010`](tests/worked-examples.loft) |
+| **A mesh several nodes draw is ONE mesh:** changing it changes it everywhere it is drawn.  Add a copy to the scene and point the node at that to change one of them. | [`@GLB-013`](tests/worked-examples.loft) |
 | **`load_glb` bakes in glTF's axes:** +y is up, so a program with +z up turns the mesh itself.  Baking a mirrored node swaps each triangle's corners, so the faces still point out. | [`@GLB-011`](tests/worked-examples.loft) |
 | **A pose is turns about the joints, in the scene's axes, made from the root down:** an axis is a direction of the scene (glTF's, +y up, the figure facing +z), not of the joint, so "about +x" bends a knee the same way whatever the hip did; two turns of one joint are made in the order given.  A misspelt joint answers no figure and a `why`, never the figure unposed. | [`@GLB-012`](tests/worked-examples.loft) |
 

@@ -660,3 +660,115 @@ fn test_refusals() {
   delete("rt_sparse.glb");
   assert(r.why.find("is sparse") != null, "a sparse accessor: {r.why}");
 }
+
+// The accessors of `shared_json` in primitives of the test's own, so what is shared is up to it.
+fn parts_json(primitives: text, nodes: text) -> text {
+  whole = shared_json(nodes, "'scene':0,'scenes':[<'nodes':[0]>],");
+  from = whole.find("\"meshes\"")!;
+  to = whole.find("\"accessors\"")!;
+  whole[0..from] + js("'meshes':[<'name':'m','primitives':[{primitives}]>],") + whole[to..whole.size()]
+}
+
+fn write_parts(path: text, primitives: text, nodes: text) {
+  write_glb_parts(path, parts_json(primitives, nodes), shared_floats(),
+                  [0 as i32, 1 as i32, 2 as i32, -65536 as i32, 65535 as i32, 0 as i32],
+                  [2 as u8, 1 as u8, 0 as u8, 0 as u8, 0 as u8, 255 as u8, 0 as u8, 0 as u8, 255 as u8]);
+}
+
+// Primitives of the same data are one mesh, each drawn by a node of its own in its own
+// material; one that differs in any part, or in its mode, is a mesh of its own.
+#test
+fn test_same_data_is_one_mesh() {
+  a = "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':3>,'indices':2";
+  write_parts("rt_same.glb", "{a}>,{a},'material':0>,{a},'mode':4>,"
+    + "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':5>,'indices':2>,"
+    + "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':3>,'indices':4>,"
+    + "<'attributes':<'POSITION':0,'TEXCOORD_0':3>,'indices':2>,"
+    + "<'attributes':<'POSITION':0,'NORMAL':1,'TEXCOORD_0':3>>,{a},'mode':5>", "<'name':'n','mesh':0>");
+  r = load_scene_glb("rt_same.glb");
+  g = load_glb("rt_same.glb");
+  delete("rt_same.glb");
+  assert(r.why == "" && g.why == "", "the file reads: {r.why} {g.why}");
+  sc = r.scene;
+  assert(sc.meshes.len() == 6 && sc.nodes.len() == 8, "eight primitives, six meshes: {sc.nodes.len()} {sc.meshes.len()}");
+  want = [0, 0, 0, 1, 2, 3, 4, 5];
+  for k in 0..8 {
+    assert(sc.nodes[k].mesh_idx == want[k] && sc.nodes[k].name == "n.{k}", "node {k} draws mesh {want[k]}: {sc.nodes[k].mesh_idx}");
+  }
+  assert(sc.materials[sc.nodes[0].material_idx].name == "default" && sc.materials[sc.nodes[1].material_idx].name == "bare",
+         "one mesh in two materials");
+  assert(sc.meshes[0].name == "m.0" && sc.meshes[1].name == "m.3" && sc.meshes[5].name == "m.7",
+         "named after the first primitive of each");
+  assert(g.mesh.triangles.len() == 8, "baked, all eight are there: {g.mesh.triangles.len()}");
+}
+
+// A mesh in two materials is written once and read back as one mesh in two materials.
+#test
+fn test_two_materials_round_trip() {
+  sc = scene("pair");
+  im = sc.add_mesh(cube());
+  red = sc.add_material(material("red"));
+  blue = sc.add_material(material("blue"));
+  sc.add_node(node_at("a", im, red, mat4_translate(1.0, 0.0, 0.0)));
+  sc.add_node(node_at("b", im, blue, mat4_translate(2.0, 0.0, 0.0)));
+  sc.add_node(node_at("c", im, blue, mat4_translate(3.0, 0.0, 0.0)));
+  sc.add_node(node_at("d", im, red, mat4_translate(4.0, 0.0, 0.0)));
+  save_scene_glb(sc, "rt_pair.glb");
+  r = load_scene_glb("rt_pair.glb");
+  delete("rt_pair.glb");
+  assert(r.why == "" && r.scene.meshes.len() == 1, "one mesh: {r.scene.meshes.len()} {r.why}");
+  want = ["red", "blue", "blue", "red"];
+  for k in 0..4 {
+    nd = r.scene.nodes[k];
+    assert(nd.mesh_idx == 0 && r.scene.materials[nd.material_idx].name == want[k], "node {k} is {want[k]}");
+    assert(nd.transform.m[3] + nd.transform.m[12] == (k + 1) as float, "node {k} keeps its place");
+  }
+}
+
+// A reader answers nothing but `why` for a file over the limit: the need and the parameter
+// are in it, and a caller who gives exactly the need reads the file.
+fn over(why: text, need: integer) -> boolean {
+  why.contains("needs {need} vertices") && why.contains("max_vertices")
+}
+
+#test
+fn test_the_limit() {
+  // Box: 24 vertices and one node; baked, the 24 of its one drawing.
+  r = load_scene_glb("data/Box.glb", max_vertices: 24);
+  assert(over(r.why, 25) && r.scene.meshes.len() == 0 && r.scene.nodes.len() == 0, "25 is over 24: {r.why}");
+  assert(load_scene_glb("data/Box.glb", max_vertices: 25).why == "", "25 is inside 25");
+  g = load_glb("data/Box.glb", max_vertices: 24);
+  assert(over(g.why, 25) && g.mesh.vertices.len() == 0, "the baked read keeps to it: {g.why}");
+  assert(load_glb("data/Box.glb", max_vertices: 25).mesh.vertices.len() == 24, "and reads at its need");
+
+  // Four nodes over one mesh: 24 + 4 as a scene, 96 baked.
+  sc = scene("four");
+  im = sc.add_mesh(cube());
+  mm = sc.add_material(material("plain"));
+  for k in 0..4 { sc.add_node(node_at("n{k}", im, mm, mat4_translate(k as float, 0.0, 0.0))); }
+  save_scene_glb(sc, "rt_four.glb");
+  nv = sc.meshes[0].vertices.len();
+  s_low = load_scene_glb("rt_four.glb", max_vertices: nv + 3);
+  s_fit = load_scene_glb("rt_four.glb", max_vertices: nv + 4);
+  b_low = load_glb("rt_four.glb", max_vertices: 4 * nv - 1);
+  b_fit = load_glb("rt_four.glb", max_vertices: 4 * nv);
+  delete("rt_four.glb");
+  assert(over(s_low.why, nv + 4) && s_low.scene.nodes.len() == 0, "a shared mesh counts once, each node too: {s_low.why}");
+  assert(s_fit.why == "" && s_fit.scene.nodes.len() == 4, "read at its need: {s_fit.why}");
+  assert(over(b_low.why, 4 * nv) && b_low.mesh.vertices.len() == 0, "baked, each drawing counts: {b_low.why}");
+  assert(b_fit.why == "" && b_fit.mesh.vertices.len() == 4 * nv, "read at its need: {b_fit.why}");
+}
+
+// Meshes that differ in one accessor only are each counted, and more triangles than two to a
+// vertex count for half of each.
+#test
+fn test_the_limit_counts_what_is_stored() {
+  a = "'NORMAL':1";
+  write_parts("rt_vary.glb", "<'attributes':<'POSITION':0,{a},'TEXCOORD_0':3>>,<'attributes':<'POSITION':0,{a},'TEXCOORD_0':5>>,"
+    + "<'attributes':<'POSITION':0,{a}>>", "<'mesh':0>");
+  low = load_scene_glb("rt_vary.glb", max_vertices: 11);
+  fit = load_scene_glb("rt_vary.glb", max_vertices: 12);
+  delete("rt_vary.glb");
+  assert(over(low.why, 12), "three meshes of three, three nodes: {low.why}");
+  assert(fit.why == "" && fit.scene.meshes.len() == 3, "read at its need: {fit.why}");
+}

@@ -145,3 +145,42 @@ fn test_a_file_without_a_skin_poses_as_read() {
     assert(a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z, "normal {i} as load_glb's");
   }
 }
+
+// A rig and a pose keep to the limit each is given: 370 vertices, drawn once.
+#test
+fn test_the_limit_of_a_rig() {
+  low = load_rig_glb("data/RiggedFigure.glb", max_vertices: 369);
+  assert(low.why.contains("needs 370 vertices") && low.why.contains("max_vertices"),
+         "370 is over 369: {low.why}");
+  rig = load_rig_glb("data/RiggedFigure.glb", max_vertices: 370);
+  assert(rig.why == "", "370 is inside 370: {rig.why}");
+  p_low = pose_glb(rig, [], max_vertices: 369);
+  assert(p_low.why.contains("needs 370 vertices") && p_low.mesh.vertices.len() == 0, "the pose too: {p_low.why}");
+  assert(pose_glb(rig, [], max_vertices: 370).mesh.vertices.len() == 370, "and it poses at its need");
+}
+
+// Two nodes drawing one mesh, and two primitives of the same data: kept once, posed each time.
+#test
+fn test_a_rig_keeps_the_same_data_once() {
+  sc = scene("twice");
+  im = sc.add_mesh(cube());
+  red = sc.add_material(material("red"));
+  blue = sc.add_material(material("blue"));
+  sc.add_node(node_at("a", im, red, mat4_translate(-5.0, 0.0, 0.0)));
+  sc.add_node(node_at("b", im, blue, mat4_translate(5.0, 0.0, 0.0)));
+  nv = sc.meshes[0].vertices.len();
+  save_scene_glb(sc, "rt_rig2.glb");
+  rig = load_rig_glb("rt_rig2.glb", max_vertices: nv);
+  g = load_glb("rt_rig2.glb");
+  delete("rt_rig2.glb");
+  assert(rig.why == "", "kept once, it fits in one mesh's room: {rig.why}");
+  assert(pose_glb(rig, [], max_vertices: 2 * nv - 1).why.contains("needs {2 * nv} vertices"), "posed, both count");
+  p = pose_glb(rig, []);
+  assert(p.mesh.vertices.len() == 2 * nv && g.mesh.vertices.len() == 2 * nv, "both are drawn");
+  // The two cubes stand at x -5 and 5; which of them comes first is the reader's own.
+  swap = p.mesh.vertices[0].pos.x * g.mesh.vertices[0].pos.x < 0.0;
+  for i in 0..2 * nv {
+    other = if !swap { i } else if i < nv { i + nv } else { i - nv };
+    assert(close(p.mesh.vertices[i]!.pos, g.mesh.vertices[other]!.pos), "vertex {i} where load_glb puts it");
+  }
+}

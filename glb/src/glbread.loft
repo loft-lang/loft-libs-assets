@@ -5,8 +5,9 @@
 // Format reference: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
 //
 // What it reads into a `mesh3d::Scene`:
-//   - each triangle primitive becomes its own mesh (positions, normals and the
-//     first texture coordinates), and the same mesh drawn by two nodes is read once;
+//   - each triangle primitive becomes a mesh (positions, normals and the first texture
+//     coordinates).  Primitives made of the same data are ONE mesh of the scene, and so is a
+//     mesh drawn by two nodes: each node says which mesh it draws and in which material;
 //   - the node tree is flattened: each node drawing a mesh becomes a scene node
 //     with its WORLD transform, its parents' matrices multiplied in;
 //   - each material's base colour, metallic and roughness factors.
@@ -17,6 +18,12 @@
 // A skinned figure is read by `load_rig_glb` instead: its node tree kept, and each
 // skinned vertex's joints and weights, so `pose_glb` can turn its joints and answer
 // the figure in that pose as one mesh.
+//
+// A small file can ask for a lot of memory: its data may be named again and again, each time
+// for a mesh or a node of its own.  So every reader takes a last argument, `max_vertices`, and
+// answers nothing but `why` for a file that needs more.  What counts: each vertex stored, once
+// for a mesh that is shared and once for each place `load_glb` or `pose_glb` puts it; half of
+// each triangle, for a mesh that has more than two of them to a vertex; and each node of a scene.
 use mesh3d::*;
 
 // What `load_scene_glb` read: the scene, or why it could not.  `why` is "" when the
@@ -31,6 +38,9 @@ pub struct GlbMesh {
   pub mesh: Mesh,
   pub why: text
 }
+
+// The most vertices a reader keeps when it is not told otherwise.
+GLB_MAX_VERTICES = 4194304;
 
 // The reader's state: where the BIN chunk starts in the file, its length, and the
 // first fault met ("" while there is none).
@@ -247,6 +257,48 @@ fn glb_uv_at(fs: const vector<float>, i: integer) -> Vec2 {
   if fs.len() == 0 { vec2(0.0, 0.0) } else { vec2(fs[2 * i]!, fs[2 * i + 1]!) }
 }
 
+// The number of the accessor `attrs` names `what`: -1 when it names none, -2 when what it names
+// is no accessor number.
+fn glb_accessor(attrs: const JsonValue, what: text) -> integer {
+  if !attrs.has_field(what) { return -1; }
+  ai = glb_int(attrs.field(what), -2);
+  if ai < 0 { -2 } else { ai }
+}
+
+// What primitive `pr`'s mesh is made of: two primitives with one key are one mesh.
+fn glb_key(pr: const JsonValue) -> text {
+  at = pr.field("attributes");
+  "{glb_accessor(at, "POSITION")}/{glb_accessor(at, "NORMAL")}/{glb_accessor(at, "TEXCOORD_0")}/{glb_accessor(pr, "indices")}/{glb_int(pr.field("mode"), 4)}"
+}
+
+// The triangles `n` corners make in `mode`: 4 a list, 5 a strip, 6 a fan.
+fn glb_triangles(n: integer, mode: integer) -> integer {
+  if mode == 4 { (n / 3)? } else if n > 2 { n - 2 } else { 0 }
+}
+
+// The room primitive `pr`'s mesh takes, in vertices, told from the counts its accessors give
+// and before any of its data is read; 0 for one `glb_primitive` refuses.
+fn glb_room(rd: const GlbIn, doc: const JsonValue, pr: const JsonValue) -> integer {
+  at = pr.field("attributes");
+  told = GlbIn { base: rd.base, blen: rd.blen, why: "" };
+  nv = glb_span(told, doc, glb_accessor(at, "POSITION"), 3).count;
+  corners = if pr.has_field("indices") { glb_span(told, doc, glb_accessor(pr, "indices"), 1).count } else { nv };
+  if told.why != "" { return 0; }
+  tris = glb_triangles(corners, glb_int(pr.field("mode"), 4));
+  held = if at.has_field("NORMAL") { nv } else { 3 * tris };
+  max(held, (tris / 2)?)
+}
+
+// Room for one thing with name `name`: a name longer than a vertex counts for what it takes.
+fn glb_name_room(name: text) -> integer {
+  1 + (name.size() / 64)?
+}
+
+// The fault of a file that needs `need` of the room `most` allows.
+fn glb_too_big(need: integer, most: integer) -> text {
+  "it needs {need} vertices and the limit is {most}: give `max_vertices` a higher one to read it"
+}
+
 // The unit normal of triangle a b c, by the right-hand rule; zero for no area.
 fn glb_face_normal(a: const Vec3, b: const Vec3, c: const Vec3) -> Vec3 {
   normalize3(cross(sub3(b, a), sub3(c, a)))
@@ -361,12 +413,26 @@ fn glb_node_matrix(nd: const JsonValue) -> Mat4 {
   ] }
 }
 
-// Where each file mesh's primitives landed among the scene's meshes, and the
-// material of each scene mesh.
+// A mesh that is already made, by what it is made of (`glb_key`).
+struct GlbMade {
+  key: text,
+  at: integer
+}
+
+// What each file mesh draws: its triangle primitives are `first[m] .. end[m]`, and for each of
+// them, the scene's mesh and the material.  `room` is what each of the scene's meshes takes.
 struct GlbMeshes {
   first: vector<integer>,
   end: vector<integer>,
-  mats: vector<integer>
+  uses: vector<integer>,
+  mats: vector<integer>,
+  room: vector<integer>,
+  // what one drawing of each file mesh takes: its meshes, one after the other
+  whole: vector<integer>,
+  // what the walk's nodes take: themselves, and the meshes they draw, each once per node
+  nodes: integer,
+  drawn: integer,
+  most: integer
 }
 
 // A step `glb_walk` has still to take: into node `node`, whose parent's transform is
@@ -392,10 +458,10 @@ struct GlbWalk {
 
 // Root node `root` and the nodes under it, each drawing node added to `sc` with its world
 // transform: its parent's times its own.
-fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk: GlbWalk, root: integer) {
+fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: GlbMeshes, wk: GlbWalk, root: integer) {
   wk.worlds = [mat4_identity()];
   wk.steps = [GlbStep { node: root, up: 0, leave: false }];
-  #ends "every step enters a node not seen before, leaves one, or stops the walk"
+  // It ends: every step enters a node not seen before, leaves one, or stops the walk.
   while wk.steps.len() > 0 {
     st = wk.steps[wk.steps.len() - 1];
     wk.steps.remove(wk.steps.len() - 1);
@@ -413,7 +479,7 @@ fn glb_walk(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk:
 // Node `ni`, whose parent's transform is `wk.worlds[up]`, entered: checked, added to `sc` when
 // it draws, and the steps out of it and into each node under it, the first one next, added
 // to `wk`.
-fn glb_enter(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk: GlbWalk, ni: integer, up: integer) {
+fn glb_enter(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: GlbMeshes, wk: GlbWalk, ni: integer, up: integer) {
   nd = doc.field("nodes").item(ni);
   if nd.kind() != "JObject" || ni < 0 || ni >= wk.seen.len() {
     rd.why = "node {ni} does not exist";
@@ -440,9 +506,15 @@ fn glb_enter(rd: GlbIn, doc: const JsonValue, sc: Scene, ms: const GlbMeshes, wk
       return;
     }
     name = nd.field("name").as_text() ?? "node{ni}";
-    for k in ms.first[mi]..ms.end[mi] {
-      kname = if ms.end[mi]! - ms.first[mi]! > 1 { "{name}.{k - ms.first[mi]}" } else { name };
-      sc.add_node(node_at(kname, k, ms.mats[k], world));
+    parts = ms.end[mi]! - ms.first[mi]!;
+    // Counted before they are made; past the limit the walk only counts.
+    ms.nodes += parts * glb_name_room(name);
+    ms.drawn += ms.whole[mi]!;
+    if ms.nodes <= ms.most {
+      for k in ms.first[mi]..ms.end[mi] {
+        kname = if parts > 1 { "{name}.{k - ms.first[mi]}" } else { name };
+        sc.add_node(node_at(kname, ms.uses[k]!, ms.mats[k]!, world));
+      }
     }
   }
   wk.steps += [GlbStep { node: ni, up: up, leave: true }];
@@ -516,8 +588,21 @@ fn glb_open(f: File, rd: GlbIn, path: text) -> JsonValue {
 // The scene in the glb file at `path`: its meshes, materials and the nodes that draw
 // them, each at its world transform.  `why` says what stopped the read, "" when
 // nothing did; cameras, lights, skins and animations are not read (see the header).
-// Example: @GLB-010
-pub fn load_scene_glb(path: text) -> GlbScene {
+//
+// Primitives made of the same positions, normals, texture coordinates and indices are one mesh
+// of the scene, named after the first of them, however many nodes and materials draw it: a mesh
+// you change is changed everywhere it is drawn.  Add a copy of it for a node that must differ.
+//
+// A file that needs more than `max_vertices` (see the header) is not read: the scene is empty
+// and `why` names what it needs.
+// Example: @GLB-010, @GLB-013
+pub fn load_scene_glb(path: text, max_vertices: integer = GLB_MAX_VERTICES) -> GlbScene {
+  glb_scene(path, max_vertices, false)
+}
+
+// `load_scene_glb`; with `baked`, a scene whose every node also gets its mesh's vertices for
+// its own is counted against the limit.
+fn glb_scene(path: text, max_vertices: integer, baked: boolean) -> GlbScene {
   sc = scene(path);
   rd = GlbIn { base: 0, blen: 0, why: "" };
   f = file(path);
@@ -543,22 +628,31 @@ pub fn load_scene_glb(path: text) -> GlbScene {
   // glTF's default material, for a primitive that names none: added once, when needed.
   plain = -1;
 
-  ms = GlbMeshes { first: [], end: [], mats: [] };
+  // First what the file asks for, from its JSON alone: which meshes it makes, and which nodes
+  // draw them.  Its data is read when all of that is inside the limit.
+  ms = GlbMeshes { first: [], end: [], uses: [], mats: [], room: [], whole: [], nodes: 0, drawn: 0, most: max_vertices };
+  made: hash<GlbMade[key]> = [];
   meshes = doc.field("meshes");
+  need = 0;
   for m in 0..meshes.len() ?? 0 {
     me = meshes.item(m);
     mname = me.field("name").as_text() ?? "mesh{m}";
     prims = me.field("primitives");
-    ms.first += [sc.meshes.len()];
-    np = prims.len() ?? 0;
-    for p in 0..np {
+    ms.first += [ms.uses.len()];
+    for p in 0..prims.len() ?? 0 {
       pr = prims.item(p);
       mode = glb_int(pr.field("mode"), 4);
       if mode >= 4 && mode <= 6 {
-        made: vector<integer> = [];
-        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, made);
-        if rd.why != "" {
-          return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
+        key = glb_key(pr);
+        seen = made[key];
+        if seen == null {
+          room = glb_room(rd, doc, pr) + (mname.size() / 64)?;
+          need += room;
+          ms.uses += [ms.room.len()];
+          made += [GlbMade { key: key, at: ms.room.len() }];
+          ms.room += [room];
+        } else {
+          ms.uses += [seen!.at];
         }
         mat = glb_int(pr.field("material"), -1);
         if mat < 0 || mat >= sc.materials.len() {
@@ -569,11 +663,13 @@ pub fn load_scene_glb(path: text) -> GlbScene {
           }
           mat = plain;
         }
-        sc.add_mesh(pm);
         ms.mats += [mat];
       }
     }
-    ms.end += [sc.meshes.len()];
+    ms.end += [ms.uses.len()];
+    whole = 0;
+    for k in ms.first[m]..ms.end[m] { whole += ms.room[ms.uses[k]!]!; }
+    ms.whole += [whole];
   }
 
   roots: vector<integer> = [];
@@ -599,6 +695,34 @@ pub fn load_scene_glb(path: text) -> GlbScene {
     glb_walk(rd, doc, sc, ms, wk, r);
     if rd.why != "" {
       return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
+    }
+  }
+  need = max(need + ms.nodes, if baked { ms.drawn } else { 0 });
+  if need > max_vertices {
+    return GlbScene { scene: scene(path), why: "{path}: {glb_too_big(need, max_vertices)}" };
+  }
+
+  for m in 0..meshes.len() ?? 0 {
+    me = meshes.item(m);
+    mname = me.field("name").as_text() ?? "mesh{m}";
+    prims = me.field("primitives");
+    np = prims.len() ?? 0;
+    k = ms.first[m]!;
+    for p in 0..np {
+      pr = prims.item(p);
+      mode = glb_int(pr.field("mode"), 4);
+      if mode >= 4 && mode <= 6 {
+        // The first primitive that uses a mesh makes it, so the meshes come in their order.
+        if ms.uses[k]! == sc.meshes.len() {
+          from: vector<integer> = [];
+          pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, from);
+          if rd.why != "" {
+            return GlbScene { scene: scene(path), why: "{path}: {rd.why}" };
+          }
+          sc.add_mesh(pm);
+        }
+        k += 1;
+      }
     }
   }
   GlbScene { scene: sc, why: "" }
@@ -650,10 +774,11 @@ fn glb_bake(result: Mesh, tr: const Mat4, sm: const Mesh) {
 // The glb file at `path` as one mesh: every node's mesh moved to where the node
 // stands, its normals turned with it — what a game draws a model with when it needs
 // no parts of it apart.  A node that mirrors (a negative determinant) has its
-// triangles' corners swapped, so they still face out.  `why` as `load_scene_glb`'s.
+// triangles' corners swapped, so they still face out.  `why` as `load_scene_glb`'s; a mesh
+// counts against `max_vertices` once for each node that draws it.
 // Example: @GLB-011
-pub fn load_glb(path: text) -> GlbMesh {
-  rs = load_scene_glb(path);
+pub fn load_glb(path: text, max_vertices: integer = GLB_MAX_VERTICES) -> GlbMesh {
+  rs = glb_scene(path, max_vertices, true);
   result = mesh(rs.scene.name);
   if rs.why != "" {
     return GlbMesh { mesh: result, why: rs.why };
@@ -696,7 +821,9 @@ struct GlbSkin {
 struct GlbPiece {
   mesh: Mesh,
   joints: vector<integer>,
-  weights: vector<float>
+  weights: vector<float>,
+  // the highest of `joints`
+  top: integer
 }
 
 // What `load_rig_glb` read: the file's node tree, its skins and its meshes, or why it
@@ -708,7 +835,8 @@ pub struct GlbRig {
   order: vector<integer>,
   skins: vector<GlbSkin>,
   pieces: vector<GlbPiece>,
-  // the pieces of each mesh of the file: first .. end
+  // the pieces of each mesh of the file: the numbers in `uses` from first to end
+  uses: vector<integer>,
   first: vector<integer>,
   end: vector<integer>,
   pub why: text
@@ -716,7 +844,7 @@ pub struct GlbRig {
 
 // A rig that holds nothing, `why` saying why.
 fn glb_no_rig(name: text, why: text) -> GlbRig {
-  GlbRig { name: name, nodes: [], order: [], skins: [], pieces: [], first: [], end: [], why: why }
+  GlbRig { name: name, nodes: [], order: [], skins: [], pieces: [], uses: [], first: [], end: [], why: why }
 }
 
 // The rotation `degrees` about `axis` (not zero), by the right-hand rule.
@@ -738,9 +866,10 @@ fn glb_axis_turn(axis: const Vec3, degrees: float) -> Mat4 {
 // their own transforms and their parents, its skins (each joint's inverse bind matrix,
 // the identity when the file gives none), and each triangle primitive with the four
 // joints and weights of each vertex.  A file without skins reads too, and poses as
-// `load_glb` reads it.
+// `load_glb` reads it.  Primitives made of the same data, joints and weights included, are kept
+// once; `max_vertices` is what the rig may hold (see the header).
 // Example: @GLB-012
-pub fn load_rig_glb(path: text) -> GlbRig {
+pub fn load_rig_glb(path: text, max_vertices: integer = GLB_MAX_VERTICES) -> GlbRig {
   rd = GlbIn { base: 0, blen: 0, why: "" };
   f = file(path);
   doc = glb_open(f, rd, path);
@@ -838,35 +967,72 @@ pub fn load_rig_glb(path: text) -> GlbRig {
     }
     rig.skins += [GlbSkin { joints: joints, ibm: ibm }];
   }
+  // What the meshes take, before any of them is read.
+  made: hash<GlbMade[key]> = [];
+  need = 0;
+  npieces = 0;
+  for m in 0..nm {
+    me = meshes.item(m);
+    prims = me.field("primitives");
+    named = ((me.field("name").as_text() ?? "").size() / 64)?;
+    rig.first += [rig.uses.len()];
+    for p in 0..prims.len() ?? 0 {
+      pr = prims.item(p);
+      mode = glb_int(pr.field("mode"), 4);
+      if mode >= 4 && mode <= 6 {
+        at = pr.field("attributes");
+        key = "{glb_key(pr)}/{glb_accessor(at, "JOINTS_0")}/{glb_accessor(at, "WEIGHTS_0")}";
+        seen = made[key];
+        if seen == null {
+          need += glb_room(rd, doc, pr) + named;
+          rig.uses += [npieces];
+          made += [GlbMade { key: key, at: npieces }];
+          npieces += 1;
+        } else {
+          rig.uses += [seen!.at];
+        }
+      }
+    }
+    rig.end += [rig.uses.len()];
+  }
+  if need > max_vertices {
+    return glb_no_rig(path, "{path}: {glb_too_big(need, max_vertices)}");
+  }
   for m in 0..nm {
     me = meshes.item(m);
     mname = me.field("name").as_text() ?? "mesh{m}";
     prims = me.field("primitives");
-    rig.first += [rig.pieces.len()];
     np = prims.len() ?? 0;
+    use_at = rig.first[m]!;
     for p in 0..np {
       pr = prims.item(p);
       mode = glb_int(pr.field("mode"), 4);
-      if mode >= 4 && mode <= 6 {
-        made: vector<integer> = [];
-        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, made);
+      if mode < 4 || mode > 6 {
+        continue;
+      }
+      use_at += 1;
+      if rig.uses[use_at - 1]! == rig.pieces.len() {
+        from: vector<integer> = [];
+        pm = glb_primitive(f, rd, doc, pr, if np > 1 { "{mname}.{p}" } else { mname }, from);
         attrs = pr.field("attributes");
         pj: vector<integer> = [];
         pw: vector<float> = [];
+        top = 0;
         if rd.why == "" && attrs.has_field("JOINTS_0") && attrs.has_field("WEIGHTS_0") {
           sj = glb_ints(f, rd, doc, glb_int(attrs.field("JOINTS_0"), -1), 4);
           sw = glb_floats(f, rd, doc, glb_int(attrs.field("WEIGHTS_0"), -1), 4);
           if rd.why == "" && sj.len() != sw.len() {
             rd.why = "mesh {mname} has joints and weights of different counts";
           }
-          for v in made {
+          for v in from {
             if rd.why == "" && 4 * v + 3 >= sj.len() {
               rd.why = "mesh {mname} has fewer joints than vertices";
             }
           }
           if rd.why == "" {
-            for v in made {
+            for v in from {
               for k in 0..4 {
+                top = max(top, sj[4 * v + k]!);
                 pj += [sj[4 * v + k]];
                 pw += [sw[4 * v + k]];
               }
@@ -876,26 +1042,32 @@ pub fn load_rig_glb(path: text) -> GlbRig {
         if rd.why != "" {
           return glb_no_rig(path, "{path}: {rd.why}");
         }
-        rig.pieces += [GlbPiece { mesh: pm, joints: pj, weights: pw }];
+        rig.pieces += [GlbPiece { mesh: pm, joints: pj, weights: pw, top: top }];
       }
     }
-    rig.end += [rig.pieces.len()];
   }
-  // A skinned node's pieces each carry joints, every one inside its skin.
+  // A skinned node's pieces each carry joints, every one inside its skin.  The highest joint of
+  // each mesh is found once, -1 for a mesh with a piece that has none.
+  tops: vector<integer> = [];
+  for m in 0..nm {
+    top = 0;
+    for ui in rig.first[m]..rig.end[m] {
+      pc = rig.pieces[rig.uses[ui]!]!;
+      if pc.joints.len() == 0 { top = -1; }
+      if top >= 0 { top = max(top, pc.top); }
+    }
+    tops += [top];
+  }
   for ni in 0..nn {
     nd = rig.nodes[ni];
     if nd.skin >= 0 {
       nj = rig.skins[nd.skin]!.joints.len();
-      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
-        pc = rig.pieces[pi];
-        if pc.joints.len() == 0 {
-          return glb_no_rig(path, "{path}: node {ni} skins mesh {nd.mesh}, which has no joints and weights");
-        }
-        for j in pc.joints {
-          if j >= nj {
-            return glb_no_rig(path, "{path}: mesh {nd.mesh} names joint {j} of a skin with {nj}");
-          }
-        }
+      top = tops[nd.mesh]!;
+      if top < 0 {
+        return glb_no_rig(path, "{path}: node {ni} skins mesh {nd.mesh}, which has no joints and weights");
+      }
+      if top >= nj && rig.first[nd.mesh]! < rig.end[nd.mesh]! {
+        return glb_no_rig(path, "{path}: mesh {nd.mesh} names joint {top} of a skin with {nj}");
       }
     }
   }
@@ -975,27 +1147,44 @@ pub fn joint_glb(rig: const GlbRig, turns: const vector<GlbTurn>, joint: text) -
 // the file stands in.  A skinned vertex goes where its joints take it, each by its
 // weight; an unskinned node's mesh goes where the node is.  `why` names a turn of a
 // joint the rig does not have, or one with no axis, and is `rig.why` for a rig that did
-// not read.
+// not read.  A mesh counts against `max_vertices` once for each node that draws it.
 // Example: @GLB-012
-pub fn pose_glb(rig: const GlbRig, turns: const vector<GlbTurn>) -> GlbMesh {
+pub fn pose_glb(rig: const GlbRig, turns: const vector<GlbTurn>, max_vertices: integer = GLB_MAX_VERTICES) -> GlbMesh {
   result = mesh(rig.name);
   why = glb_turns_why(rig, turns);
   if why != "" {
     return GlbMesh { mesh: result, why: why };
   }
+  // What one drawing of each mesh takes, then what the nodes draw.
+  whole = [for m in 0..rig.first.len() {
+    sum = 0;
+    for ui in rig.first[m]..rig.end[m] {
+      pm = rig.pieces[rig.uses[ui]!]!.mesh;
+      sum += max(pm.vertices.len(), (pm.triangles.len() / 2)?);
+    }
+    sum
+  }];
+  need = 0;
+  for ni in rig.order {
+    dm = rig.nodes[ni].mesh;
+    if dm >= 0 { need += whole[dm]!; }
+  }
+  if need > max_vertices {
+    return GlbMesh { mesh: result, why: "{rig.name}: {glb_too_big(need, max_vertices)}" };
+  }
   world = glb_world(rig, turns);
   for ni in rig.order {
     nd = rig.nodes[ni];
     if nd.mesh >= 0 && nd.skin < 0 {
-      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
-        glb_bake(result, world[ni], rig.pieces[pi].mesh);
+      for ui in rig.first[nd.mesh]..rig.end[nd.mesh] {
+        glb_bake(result, world[ni], rig.pieces[rig.uses[ui]!]!.mesh);
       }
     } else if nd.mesh >= 0 {
       // glTF places a skinned mesh by its joints alone: the node's own transform is not used.
       sk = rig.skins[nd.skin]!;
       jm = [for k in 0..sk.joints.len() { mat4_mul(world[sk.joints[k]!]!, sk.ibm[k]!) }];
-      for pi in rig.first[nd.mesh]..rig.end[nd.mesh] {
-        pc = rig.pieces[pi];
+      for ui in rig.first[nd.mesh]..rig.end[nd.mesh] {
+        pc = rig.pieces[rig.uses[ui]!]!;
         first = result.vertices.len();
         for v in 0..pc.mesh.vertices.len() {
           b = Mat4 { m: [for e in 0..16 { 0.0 }] };
