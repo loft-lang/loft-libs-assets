@@ -15,7 +15,7 @@ Aggregates three sub-modules in one package:
   (`add3` / `sub3` / `dot3` / `cross` / `length3` / `normalize3`;
   `mat4_identity` / `mat4_translate` / `mat4_scale` / `mat4_mul` /
   `mat4_transform` / `mat4_perspective` / `mat4_look_at` /
-  `mat4_rotate_x` / `mat4_rotate_y` / `mat4_ortho` / `mat4_trs`).
+  `mat4_rotate_x` / `mat4_rotate_y` / `mat4_rotate_z` / `mat4_ortho` / `mat4_trs`).
 - `mesh` — `Vertex` / `Triangle` / `Mesh` + `sphere()` builder +
   `mesh_to_floats` / `mesh_to_floats_uv` (flatten for GL upload).
 - `scene` — `Scene` / `Node` / `Material` / `Camera` / `Light` +

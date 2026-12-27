@@ -194,7 +194,8 @@ pub fn mat4_look_at(eye: const Vec3, target: const Vec3, up: const Vec3) -> Mat4
   ] }
 }
 
-// Rotation around the Y axis by angle radians.
+// Rotation around the Y axis by angle radians: a quarter turn takes +x to +z.  The three
+// rotations turn the same way, clockwise seen from the far end of their axis.
 pub fn mat4_rotate_y(angle: float) -> Mat4 {
   c = cos(angle);
   s = sin(angle);
@@ -206,7 +207,7 @@ pub fn mat4_rotate_y(angle: float) -> Mat4 {
   ] }
 }
 
-// Rotation around the X axis by angle radians.
+// Rotation around the X axis by angle radians: a quarter turn takes +z to +y.
 pub fn mat4_rotate_x(angle: float) -> Mat4 {
   c = cos(angle);
   s = sin(angle);
@@ -214,6 +215,19 @@ pub fn mat4_rotate_x(angle: float) -> Mat4 {
     1.0, 0.0, 0.0, 0.0,
     0.0, c,  -s,   0.0,
     0.0, s,   c,   0.0,
+    0.0, 0.0, 0.0, 1.0
+  ] }
+}
+
+// Rotation around the Z axis by angle radians: a quarter turn takes +y to +x.  In a world whose
+// z is up, a heading counted counter-clockwise from above turns by its negative.
+pub fn mat4_rotate_z(angle: float) -> Mat4 {
+  c = cos(angle);
+  s = sin(angle);
+  Mat4 { m: [
+    c,  -s,   0.0, 0.0,
+    s,   c,   0.0, 0.0,
+    0.0, 0.0, 1.0, 0.0,
     0.0, 0.0, 0.0, 1.0
   ] }
 }
