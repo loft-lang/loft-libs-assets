@@ -1,7 +1,7 @@
 [package]
 name    = "mesh3d"
-version = "0.1.6"
-loft    = ">=2026.10.0"
+version = "0.1.7"
+loft    = ">=2026.12.0"
 repository  = "loft-libs-assets"
 description = "3D geometry primitives — Vec/Mat, Mesh, Scene, Camera, Light.  Standalone (pure-loft, no GPU)."
 categories  = ["graphics", "geometry"]
